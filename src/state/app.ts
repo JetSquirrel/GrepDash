@@ -1,7 +1,7 @@
 import { setColorScheme, signal } from "nsh";
 import { load, save } from "./store";
 
-export type Page = "query" | "metrics" | "logs" | "traces" | "tables" | "ingest" | "pipelines" | "flows" | "settings";
+export type Page = "dashboards" | "query" | "metrics" | "logs" | "traces" | "tables" | "ingest" | "pipelines" | "flows" | "settings";
 
 export const page = signal<Page>("query");
 

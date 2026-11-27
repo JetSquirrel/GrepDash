@@ -13,6 +13,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
   {
     title: "Explore",
     items: [
+      { id: "dashboards", label: "Dashboards", icon: "chart" },
       { id: "query", label: "SQL Query", icon: "query" },
       { id: "metrics", label: "Metrics", icon: "metrics" },
       { id: "logs", label: "Logs", icon: "logs" },
@@ -31,6 +32,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
 ];
 
 export const PAGE_TITLES: Record<Page, string> = {
+  dashboards: "Dashboards",
   query: "SQL Query",
   metrics: "Metrics",
   logs: "Logs",
@@ -72,12 +74,9 @@ export function Sidebar() {
       <View class="flex-row items-center" style={{ gap: 10, height: 36, paddingHorizontal: collapsed() ? 6 : 6, marginBottom: 8 }}>
         <Logo size={26} />
         {collapsed() ? null : (
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text class="text-sm font-semibold text-foreground">GrepDash</Text>
-            <Text class="text-xs text-muted-foreground" style={{ fontSize: 10 }}>
-              for GreptimeDB · unofficial
-            </Text>
-          </View>
+          <Text class="text-sm font-semibold text-foreground" style={{ flex: 1 }}>
+            GrepDash
+          </Text>
         )}
       </View>
       <Each of={SECTIONS}>
@@ -104,8 +103,7 @@ export function Sidebar() {
         class="flex-row items-center rounded-md hover:bg-sidebar-accent/60"
         style={{ gap: 10, height: 34, paddingHorizontal: collapsed() ? 0 : 10, justifyContent: collapsed() ? "center" : "flex-start" }}
       >
-        <Icon name={collapsed() ? "chevronRight" : "chevronLeft"} size={17} color="sidebar-foreground" />
-        {collapsed() ? null : <Text class="text-sm text-sidebar-foreground">Collapse</Text>}
+        <Icon name="panel" size={16} color="muted-foreground" />
       </View>
     </View>
   );

@@ -1,5 +1,6 @@
 import { Clipboard, computed, signal, Text, View } from "nsh";
-import { DataTable, MenuButton } from "nsh/base";
+import { PopMenu } from "./PopMenu";
+import { DataTable } from "nsh/base";
 import { isNumericType, timestampScale, toMillis, type ColumnSchema } from "../lib/greptime";
 import { columnWidth, exportRows, formatCell, type ExportFormat } from "../lib/results";
 import { toast } from "../state/app";
@@ -103,7 +104,7 @@ export function ResultTable(props: { columns: ColumnSchema[]; rows: unknown[][];
 /** Copy a result set to the clipboard as CSV, TSV, JSON or a Markdown table. */
 export function ExportMenu(props: { columns: ColumnSchema[]; rows: unknown[][]; testID?: string }) {
   return (
-    <MenuButton
+    <PopMenu
       testID={props.testID ?? "export"}
       accessibilityLabel="Copy results"
       items={[
@@ -124,6 +125,6 @@ export function ExportMenu(props: { columns: ColumnSchema[]; rows: unknown[][]; 
         <Text class="text-xs text-foreground">Copy</Text>
         <Icon name="chevronDown" size={12} />
       </View>
-    </MenuButton>
+    </PopMenu>
   );
 }

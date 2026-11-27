@@ -1,5 +1,6 @@
 import { colorScheme, Text, View } from "nsh";
-import { MenuButton } from "nsh/base";
+import { PopMenu } from "../ui/PopMenu";
+
 import { page, setPrefs } from "../state/app";
 import { activeProfile, checkConnection, connection, databaseList, profiles, setDatabase, status, useProfile } from "../state/connection";
 import { Icon } from "../ui/icons";
@@ -31,7 +32,7 @@ export function TopBar() {
   };
   const statusDetail = () => {
     const s = status();
-    return s.state === "error" ? s.message : s.state === "ok" ? `Connected to ${connection().url}` : `Connecting to ${connection().url}`;
+    return s.state === "error" ? s.message : s.state === "ok" ? `GreptimeDB ${s.version} at ${connection().url}` : `Connecting to ${connection().url}`;
   };
   return (
     <View class="flex-row items-center border-b border-border bg-background" style={{ height: 52, paddingHorizontal: 16, gap: 10 }} testID="topbar">
@@ -49,12 +50,14 @@ export function TopBar() {
           style={{ gap: 7, height: 32 }}
         >
           <StatusDot tone={tone()} />
-          <Text class="text-xs text-muted-foreground" testID="status-text">
-            {statusText()}
-          </Text>
+          {status().state === "ok" ? null : (
+            <Text class="text-xs text-muted-foreground" testID="status-text">
+              {statusText()}
+            </Text>
+          )}
         </View>
       </WithHint>
-      <MenuButton
+      <PopMenu
         testID="db-switcher"
         accessibilityLabel={`Database: ${connection().database}`}
         items={[
@@ -63,8 +66,8 @@ export function TopBar() {
         onSelect={(e) => setDatabase(e.id.slice(3))}
       >
         <Chip icon="database" label={connection().database} testID="db-chip" />
-      </MenuButton>
-      <MenuButton
+      </PopMenu>
+      <PopMenu
         testID="conn-switcher"
         accessibilityLabel={`Connection: ${activeProfile().name}`}
         items={[
@@ -73,8 +76,8 @@ export function TopBar() {
         ]}
         onSelect={(e) => (e.id === "manage" ? page.set("settings") : useProfile(e.id.slice(2)))}
       >
-        <Chip icon="server" label={activeProfile().name} detail={connection().url.replace(/^https?:\/\//, "")} testID="conn-chip" />
-      </MenuButton>
+        <Chip icon="server" label={activeProfile().name} testID="conn-chip" />
+      </PopMenu>
       <Button
         icon={colorScheme() === "dark" ? "sun" : "moon"}
         variant="ghost"

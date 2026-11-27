@@ -163,17 +163,19 @@ function greptime(seen: Seen = { sql: [], requests: [] }, extra: Record<string, 
 }
 
 const size = { width: 1400, height: 900 };
+/** The connection status once connected: a dot whose label names the server. */
+const CONNECTED = "label:GreptimeDB 1.3.1: GreptimeDB 1.3.1 at http://localhost:4000";
 const tabs = (sql: string) => ({ "grepdash.tabs": JSON.stringify({ tabs: [{ id: "a", title: "q", sql }], active: "a" }) });
 
 test("connects and shows the server version", async () => {
   const app = await open("./App.tsx", { network: greptime(), ...size });
-  await app.waitFor("text:GreptimeDB 1.3.1");
+  await app.waitFor(CONNECTED);
   expect(app.texts()).toContain("SQL Query");
 });
 
 test("runs SQL from the shortcut, shows rows, then a chart", async () => {
   const app = await open("./App.tsx", { network: greptime(), storage: tabs("select ts, host, usage from cpu"), ...size });
-  await app.waitFor("text:GreptimeDB 1.3.1");
+  await app.waitFor(CONNECTED);
   await app.keyboard.press("mod+enter");
   await app.waitFor("id:results");
   expect(app.texts()).toContain("2 rows");
@@ -202,7 +204,6 @@ test("the schema explorer lists the tables", async () => {
   const app = await open("./App.tsx", { network: greptime(), ...size });
   await app.waitFor("id:schema-tree");
   expect(app.texts()).toContain("app_logs");
-  expect(app.texts()).toContain("3 tables · double-press a table to preview, a column to insert it");
 });
 
 test("charts a metric and lists its series", async () => {
@@ -222,7 +223,6 @@ test("reads a logs table and opens a line", async () => {
   await app.press("id:nav-logs");
   await app.waitFor("id:log-mapping");
   expect(app.texts()).toContain("2 lines");
-  expect(app.texts()).toContain("level: level");
 });
 
 test("finds traces and opens the slowest failure", async () => {
@@ -298,7 +298,7 @@ test("sends basic auth when a user is set", async () => {
     storage: { "grepdash.connections": JSON.stringify({ active: "x", profiles: [{ id: "x", name: "prod", remember: true, conn: { url: DB, database: "public", username: "u", password: "p", timezone: "+00:00" } }] }) },
     network: greptime(seen),
   });
-  await app.waitFor("text:GreptimeDB 1.3.1");
+  await app.waitFor(CONNECTED);
   const h = seen.requests[0].headers;
   expect(h.authorization ?? h.Authorization).toBe(`Basic ${btoa("u:p")}`);
   expect(h["x-greptime-timezone"]).toBe("+00:00");
@@ -307,4 +307,71 @@ test("sends basic auth when a user is set", async () => {
 test("says when GreptimeDB is unreachable", async () => {
   const app = await open("./App.tsx", { ...size, network: greptime(undefined, { [`GET ${DB}/health`]: { error: "connection refused" } }) });
   await app.waitFor("text:Disconnected");
+});
+
+const GRAFANA = JSON.stringify({
+  title: "From Grafana",
+  time: { from: "now-3h" },
+  panels: [
+    { type: "stat", title: "Up", gridPos: { x: 0, y: 0, w: 6, h: 4 }, targets: [{ expr: "up" }] },
+    { type: "news", title: "News", gridPos: { x: 6, y: 0, w: 6, h: 4 } },
+  ],
+});
+
+test("shows the example dashboard's panels with data", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.press("id:nav-dashboards");
+  await app.press("id:dash-example");
+  await app.waitFor("id:dashboard-title");
+  expect(app.texts()).toContain("Service overview");
+  expect(app.texts()).toContain("Golden signals");
+  await app.waitFor("id:stat-rps");
+  await app.waitFor("id:chart-traffic");
+  await app.press("id:row-Hosts");
+  await app.waitUntil(() => !app.shows("id:panel-cpu"));
+});
+
+test("adds a panel in the HCL editor and saves the dashboard", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.press("id:nav-dashboards");
+  await app.press("id:dash-new");
+  await app.waitFor("id:dash-hcl");
+  await app.waitFor("text:No problems");
+  await app.press("id:add-panel");
+  await app.press("id:menu-stat");
+  await app.waitFor("id:panel-stat_1");
+  await app.press("id:dash-save");
+  await app.waitFor("id:dashboard-title");
+  const saved = JSON.parse(app.storage()["grepdash.dashboards"]);
+  expect(saved.length).toBe(2);
+  expect(saved[1].hcl).toContain('panel "stat_1" {');
+});
+
+test("imports a Grafana dashboard and says what it left out", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.press("id:nav-dashboards");
+  await app.press("id:dash-import");
+  await app.paste("id:grafana-json", { text: GRAFANA });
+  await app.press("id:grafana-import");
+  await app.waitFor("id:import-notes");
+  expect(app.texts()).toContain('· "News": news panels are not supported and were left out');
+  await app.waitFor("id:panel-up");
+  const saved = JSON.parse(app.storage()["grepdash.dashboards"]);
+  expect(saved[1].hcl).toContain('time_range = "3h"');
+});
+
+test("menus open and choose: the time range", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.press("id:nav-metrics");
+  await app.press("label:up");
+  await app.waitFor("id:promql-chart");
+  await app.press("id:time-range");
+  await app.press("id:menu-6h");
+  await app.waitFor("label:Time range: Last 6 hours");
+  await app.waitUntil(() => {
+    const q = seen.requests.filter((r) => r.url.includes("query_range")).pop();
+    const p = q ? new URL(q.url).searchParams : null;
+    return !!p && Number(p.get("end")) - Number(p.get("start")) === 21_600;
+  });
 });

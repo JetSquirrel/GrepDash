@@ -132,7 +132,7 @@ export function TablesPage() {
         <View style={{ flex: 1, padding: 16, gap: 12 }}>
           {error() ? <ErrorBox message={error()!} onDismiss={() => error.set(null)} /> : null}
           {!selected() ? (
-            <EmptyState icon="database" title="Select a table" hint="Its columns, a preview of its data and its CREATE statement show here." testID="tables-empty" />
+            <EmptyState icon="database" title="Select a table"  testID="tables-empty" />
           ) : (
             <Card style={{ flex: 1 }} padded={false}>
               <View class="flex-row items-center" style={{ padding: 14, paddingBottom: 6, gap: 10 }}>
@@ -143,12 +143,9 @@ export function TablesPage() {
                   <Text class="font-mono text-base font-semibold text-foreground" style={{ numberOfLines: 1 }} testID="table-name">
                     {`${connection().database}.${selected()}`}
                   </Text>
-                  <View class="flex-row items-center" style={{ gap: 6 }}>
-                    {info()?.engine ? <Badge label={info()!.engine} tone="primary" /> : null}
-                    <Badge label={`${columns().length} columns`} />
-                    {info()?.rows != null ? <Badge label={`~${formatNumber(info()!.rows!)} rows`} /> : null}
-                    {timeColumn() ? <Badge label={`time index: ${timeColumn()}`} mono /> : null}
-                  </View>
+                  <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                    {[info()?.engine, `${columns().length} columns`, info()?.rows != null ? `~${formatNumber(info()!.rows!)} rows` : null, timeColumn() ? `time index ${timeColumn()}` : null].filter(Boolean).join("  ·  ")}
+                  </Text>
                 </View>
                 <Button icon="copy" variant="ghost" hint="Copy name" onPress={() => void Clipboard.writeText(selected()!).then(() => toast("Copied table name", "success"))} />
                 {looksLikeLogs() ? <Button label="Logs" icon="logs" variant="outline" onPress={() => openLogs(selected()!, "")} testID="table-logs" /> : null}

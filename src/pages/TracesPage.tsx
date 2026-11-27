@@ -183,14 +183,11 @@ export function TracesPage() {
 
   const content = () => (
     <View style={{ flex: 1, padding: 16, gap: 12 }}>
-      <View class="flex-row flex-wrap items-end" style={{ gap: 8 }}>
-        <Dropdown label="Service" value={service()} items={services().map((s) => ({ value: s, title: s }))} onChange={(v) => service.set(v)} placeholder="All services" width={180} cleanable testID="trace-service" />
-        <Dropdown label="Operation" value={operation()} items={operations().map((s) => ({ value: s, title: s }))} onChange={(v) => operation.set(v)} placeholder={service() ? "All operations" : "Pick a service"} width={210} cleanable testID="trace-operation" />
-        <TextField label="Min duration (ms)" value={minMs()} onChange={(v) => minMs.set(v)} placeholder="0" width={130} numeric testID="trace-min" onSubmit={() => void search()} />
-        <View style={{ gap: 5 }}>
-          <Text class="text-xs font-medium text-muted-foreground">Status</Text>
-          <Segmented value={status()} options={[{ value: "all", label: "All" }, { value: "error", label: "Errors" }]} onChange={(v) => status.set(v)} testID="trace-status" />
-        </View>
+      <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
+        <Dropdown value={service()} items={services().map((s) => ({ value: s, title: s }))} onChange={(v) => service.set(v)} placeholder="All services" width={180} cleanable testID="trace-service" />
+        <Dropdown value={operation()} items={operations().map((s) => ({ value: s, title: s }))} onChange={(v) => operation.set(v)} placeholder={service() ? "All operations" : "Pick a service"} width={210} cleanable testID="trace-operation" />
+        <TextField value={minMs()} onChange={(v) => minMs.set(v)} placeholder="min ms" width={90} numeric testID="trace-min" onSubmit={() => void search()} />
+        <Segmented value={status()} options={[{ value: "all", label: "All" }, { value: "error", label: "Errors" }]} onChange={(v) => status.set(v)} testID="trace-status" />
         <View style={{ flex: 1 }} />
         <TimeRangePicker value={range()} onChange={(id) => range.set(id)} />
         <Button label="Search" icon="search" variant="primary" busy={searching()} onPress={() => void search()} testID="trace-search" />
@@ -233,8 +230,6 @@ export function TracesPage() {
                   { key: "spans", title: "Spans", width: 58, align: "end" },
                   { key: "errors", title: "Errors", width: 58, align: "end" },
                   { key: "start", title: "Started", width: 80 },
-                  { key: "services", title: "Services", width: 200 },
-                  { key: "id", title: "Trace ID", width: 150 },
                 ]}
                 data={rows()}
                 rowClasses={results().map((r) => (r.errors ? "text-destructive" : ""))}

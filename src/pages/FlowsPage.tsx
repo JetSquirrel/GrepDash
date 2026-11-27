@@ -79,9 +79,7 @@ export function FlowsPage() {
   return (
     <View style={{ flex: 1, padding: 16, gap: 12 }}>
       <View class="flex-row items-center" style={{ gap: 8 }}>
-        <View style={{ flex: 1, gap: 2 }}>
-          <Text class="text-sm text-muted-foreground">Continuous aggregation: each flow keeps a sink table up to date from a query over its sources.</Text>
-        </View>
+        <View style={{ flex: 1 }} />
         <Button icon="refresh" variant="ghost" hint="Reload" onPress={() => void load()} testID="flows-reload" />
         <Button label="New flow" icon="plus" variant="primary" onPress={() => openInQuery(FLOW_TEMPLATE, false)} testID="flow-new" />
       </View>

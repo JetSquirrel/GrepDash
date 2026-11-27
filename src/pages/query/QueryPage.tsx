@@ -121,7 +121,6 @@ export function QueryPage() {
               class={`flex-row items-center rounded-t-md border-x border-t px-2.5 ${activeTabId() === t().id ? "border-border bg-background" : "border-transparent hover:bg-accent"}`}
               style={{ gap: 6, height: 30, marginTop: 6, maxWidth: 200 }}
             >
-              <Icon name="query" size={13} color={activeTabId() === t().id ? "primary" : "muted-foreground"} />
               <Text class={`text-xs ${activeTabId() === t().id ? "font-medium text-foreground" : "text-muted-foreground"}`} style={{ numberOfLines: 1, flexShrink: 1 }}>
                 {t().title}
               </Text>
@@ -140,11 +139,7 @@ export function QueryPage() {
           <Button label="Run" icon="play" variant="primary" onPress={() => void run()} testID="run" hint="Run (Ctrl+Enter) — runs the selection when there is one" />
         )}
         <Button label="Explain" icon="plan" variant="outline" onPress={() => void run("explain")} disabled={running()} testID="explain" hint="EXPLAIN (Ctrl+Shift+Enter)" />
-        <Button label="Analyze" icon="chart" variant="ghost" onPress={() => void run("analyze")} disabled={running()} testID="analyze" hint="EXPLAIN ANALYZE: run it and show where the time went" />
-        <View style={{ flex: 1 }} />
-        <Kbd keys={keymap.label("mod+enter")} />
-        <Text class="text-xs text-muted-foreground">run</Text>
-        <Badge label={connection().database} tone="primary" testID="query-db" />
+        <Button icon="chart" variant="ghost" onPress={() => void run("analyze")} disabled={running()} testID="analyze" hint="EXPLAIN ANALYZE: run it and show where the time went" />
       </View>
       <Editor
         testID="sql-editor"
@@ -197,7 +192,7 @@ export function QueryPage() {
             <ErrorBox message={error()!} onDismiss={() => error.set(null)} />
           </View>
         ) : !output() ? (
-          <EmptyState icon="query" title="Run a query to see results" hint="Ctrl+Enter runs the editor (or its selection). Double-press a table in the schema to preview it." testID="results-empty" />
+          <EmptyState icon="query" title="Run a query to see results" hint={`${keymap.label("mod+enter")} runs the editor, or its selection.`} testID="results-empty" />
         ) : output()!.kind === "affected" ? (
           <EmptyState icon="check" title={`${(output() as { affected: number }).affected.toLocaleString()} rows affected`} testID="affected" />
         ) : isPlan(records()) ? (
@@ -232,10 +227,6 @@ export function QueryPage() {
             {formatDuration(result()!.executionMs)}
           </Text>
         ) : null}
-        <View style={{ flex: 1 }} />
-        <Text class="font-mono text-xs text-muted-foreground" style={{ numberOfLines: 1, maxWidth: 520 }}>
-          {ranSql().replace(/\s+/g, " ").slice(0, 120)}
-        </Text>
       </View>
     </View>
   );

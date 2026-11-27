@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, keymap, List, signal, Text, untracked, View } from "nsh";
-import { DataTable, MenuButton, ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { PopMenu } from "../ui/PopMenu";
+import { DataTable, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { TimeSeriesChart, createChartSync } from "nsh-o11y";
 import { errorMessage, metricNames, promLabels, promLabelValues, promRange, type PromSeries } from "../lib/greptime";
 import { chartFromMatrix, formatNumber, seriesLabel, seriesStats } from "../lib/results";
@@ -137,13 +138,7 @@ export function MetricsPage() {
 
   const explorer = () => (
     <View class="bg-background" style={{ flex: 1, padding: 10, gap: 8 }}>
-      <View class="flex-row items-center" style={{ gap: 6 }}>
-        <Text class="text-sm font-medium text-foreground" style={{ flex: 1 }}>
-          Metrics
-        </Text>
-        <Badge label={String(names().length)} />
-      </View>
-      <TextField value={filter()} onChange={(v) => filter.set(v)} placeholder="Search metrics" icon="search" testID="metric-filter" block />
+      <TextField value={filter()} onChange={(v) => filter.set(v)} placeholder={names().length ? `Search ${names().length} metrics` : "Search metrics"} icon="search" testID="metric-filter" block />
       {namesLoading() && !names().length ? (
         <Loading />
       ) : !shownNames().length ? (
@@ -201,10 +196,8 @@ export function MetricsPage() {
               }}
             />
             <RefreshPicker value={refresh()} onChange={(id) => refresh.set(id)} />
-            <Text class="text-xs text-muted-foreground" style={{ marginLeft: 6 }}>Step</Text>
-            <TextField value={customStep()} onChange={(v) => customStep.set(v)} placeholder={`auto (${stepFor(rangeSeconds(range()))}s)`} width={110} numeric testID="step" onSubmit={() => void run()} />
+            <TextField value={customStep()} onChange={(v) => customStep.set(v)} placeholder={`step ${stepFor(rangeSeconds(range()))}s`} width={92} numeric testID="step" onSubmit={() => void run()} />
             {labels().length ? <View class="bg-border" style={{ width: 1, height: 20, marginHorizontal: 4 }} /> : null}
-            {labels().length ? <Text class="text-xs text-muted-foreground">Filter by label</Text> : null}
             <Each of={labels()}>
               {(label) => (
                 <LabelChip label={label()} metric={selector()?.metric ?? ""} range={range()} onPick={(v) => addMatcher(label(), v)} />
@@ -216,9 +209,7 @@ export function MetricsPage() {
             {chart() && chart()!.series.length ? (
               <View style={{ flex: 1, padding: 14, gap: 6 }}>
                 <View class="flex-row items-center" style={{ gap: 8 }}>
-                  <Text class="font-mono text-xs text-foreground" style={{ flex: 1, numberOfLines: 1 }}>
-                    {result()!.query}
-                  </Text>
+                  <View style={{ flex: 1 }} />
                   {running() ? <Spinner size={12} /> : null}
                   <Text class="text-xs text-muted-foreground" testID="series-count">
                     {`${result()!.series.length} series · step ${result()!.step}s${result()!.series.length > chart()!.series.length ? ` · first ${chart()!.series.length} drawn` : ""}`}
@@ -232,7 +223,7 @@ export function MetricsPage() {
             ) : result() ? (
               <EmptyState icon="metrics" title="No data in this range" hint="Try a longer time range, or check the metric's labels." />
             ) : (
-              <EmptyState icon="metrics" title="Pick a metric or write PromQL" hint="GreptimeDB runs PromQL over any table: one with several fields takes {__field__=&quot;name&quot;}." testID="metrics-empty" />
+              <EmptyState icon="metrics" title="Pick a metric or write PromQL" hint='Multi-field tables take {__field__="name"}.' testID="metrics-empty" />
             )}
           </Card>
           {statsRows().length ? (
@@ -272,7 +263,7 @@ function LabelChip(props: { label: string; metric: string; range: string; onPick
       .catch(() => values.set([]));
   }
   return (
-    <MenuButton
+    <PopMenu
       accessibilityLabel={`Values of ${props.label}`}
       items={(values() ?? []).map((v) => ({ id: v, label: v }))}
       onSelect={(e) => props.onPick(e.id)}
@@ -286,6 +277,6 @@ function LabelChip(props: { label: string; metric: string; range: string; onPick
         <Text class="font-mono text-xs text-foreground">{props.label}</Text>
         <Icon name="chevronDown" size={11} />
       </View>
-    </MenuButton>
+    </PopMenu>
   );
 }

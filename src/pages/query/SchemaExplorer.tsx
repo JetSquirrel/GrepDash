@@ -59,7 +59,7 @@ export function SchemaExplorer(props: { onPreview: (table: string, timeColumn?: 
   return (
     <View style={{ flex: 1, gap: 8, minHeight: 0 }}>
       <View class="flex-row items-center" style={{ gap: 6 }}>
-        <TextField value={filter()} onChange={(v) => filter.set(v)} placeholder="Search tables, columns" icon="search" testID="schema-filter" />
+        <TextField value={filter()} onChange={(v) => filter.set(v)} placeholder={list().length ? `Search ${list().length} tables` : "Search tables"} icon="search" testID="schema-filter" />
         <Button icon="refresh" variant="ghost" size="sm" hint="Reload schema" onPress={() => void load()} testID="schema-reload" />
       </View>
       {loading() && !list().length ? (
@@ -112,9 +112,6 @@ export function SchemaExplorer(props: { onPreview: (table: string, timeColumn?: 
           style={{ flex: 1 }}
         />
       )}
-      <Text class="text-xs text-muted-foreground" style={{ fontSize: 10 }}>
-        {`${list().length} tables · double-press a table to preview, a column to insert it`}
-      </Text>
     </View>
   );
 }

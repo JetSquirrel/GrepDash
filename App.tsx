@@ -1,4 +1,5 @@
 import { mount, signal, View } from "nsh";
+import { DashboardsPage } from "./src/pages/dashboards/DashboardsPage";
 import { FlowsPage } from "./src/pages/FlowsPage";
 import { IngestPage } from "./src/pages/IngestPage";
 import { LogsPage } from "./src/pages/LogsPage";
@@ -13,11 +14,14 @@ import { Toasts } from "./src/shell/Toasts";
 import { TopBar } from "./src/shell/TopBar";
 import { loadPrefs, page } from "./src/state/app";
 import { checkConnection, loadConnections } from "./src/state/connection";
+import { loadDashboards } from "./src/state/dashboards";
 import { loadQueries } from "./src/state/queries";
 import { Loading } from "./src/ui/kit";
 
 function renderPage() {
   switch (page()) {
+    case "dashboards":
+      return <DashboardsPage />;
     case "query":
       return <QueryPage />;
     case "metrics":
@@ -41,7 +45,7 @@ function renderPage() {
 
 function App() {
   const ready = signal(false);
-  Promise.all([loadPrefs(), loadConnections(), loadQueries()]).then(() => {
+  Promise.all([loadPrefs(), loadConnections(), loadQueries(), loadDashboards()]).then(() => {
     ready.set(true);
     void checkConnection();
   });

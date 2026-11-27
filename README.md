@@ -11,6 +11,7 @@ does for day-to-day work, over the same HTTP API.
 
 | Page | What it does |
 |------|--------------|
+| **Dashboards** | Dashboards as HCL code: rows of panels (time series, stat, table, logs, bar, text) over PromQL or SQL, variables, Grafana-style macros. Edit the HCL with a live preview, problems listed by line, **Add panel** templates; **import Grafana dashboard JSON** |
 | **SQL Query** | Query tabs (kept between runs), schema explorer (tables → columns with time index / tag / field marks; double-press to preview or insert), history, Run selection, **Explain** and **Explain Analyze**, cancel. Results: sortable virtualized table, NULLs marked, double-press to copy a cell, chart view for time series (one series per tag combination), copy as CSV / TSV / JSON / Markdown, one tab per statement |
 | **Metrics** | PromQL range queries, metric explorer (metric-engine names **and** every table with numeric fields, as `table{__field__="f"}`), label browser that adds matchers, time range, step, auto refresh, per-series last / min / max / mean |
 | **Logs** | Any table read as logs (time, level, message, service, trace columns found by name), message search, SQL `WHERE`, live tail, level toggles and volume histogram, line details, jump to the trace |
@@ -24,6 +25,49 @@ does for day-to-day work, over the same HTTP API.
 Also: light / dark / system theme, collapsible sidebar, database and connection switchers in the top bar,
 toasts, keyboard shortcuts (`Ctrl/Cmd+Enter` run, `Ctrl/Cmd+Shift+Enter` explain, `Ctrl/Cmd+T` new tab).
 
+## Dashboards in HCL
+
+```hcl
+dashboard "service-overview" {
+  title      = "Service overview"
+  time_range = "1h"            # 5m 15m 30m 1h 3h 6h 12h 24h 2d 7d 30d
+  refresh    = "30s"           # off 5s 10s 30s 1m
+
+  variable "host" {
+    query = "SELECT DISTINCT host FROM host_stats ORDER BY host"   # or values = [...], or promql = "label_values(up, host)"
+    all   = true
+  }
+
+  row "Golden signals" {
+    panel "p99" {
+      title      = "p99 latency"
+      type       = "stat"        # timeseries stat table logs bar text
+      width      = 6             # of 24 columns
+      height     = 4             # rows of 30 points
+      unit       = "ms"
+      thresholds = [{ value = 250, color = "#e34948" }]
+      promql     = "max(http_latency_ms{__field__=\"p99\", host=~\"$host\"})"
+    }
+
+    panel "cpu" {
+      type = "timeseries"
+      sql  = <<-SQL
+        SELECT date_bin('$__interval'::INTERVAL, greptime_timestamp) AS t, host, avg(cpu) AS cpu
+        FROM host_stats
+        WHERE $__timeFilter(greptime_timestamp) AND host = '$host'
+        GROUP BY 1, 2 ORDER BY 1
+      SQL
+    }
+  }
+}
+```
+
+- Several queries in one panel: repeat `query { promql = "…"  legend = "{{label}}" }` blocks.
+- Panel attributes: `title`, `type`, `width`, `height`, `description`, `unit`, `decimals`, `min`, `max`, `stacked`, `thresholds`, `content` (text panels).
+- Macros: SQL takes `$__timeFilter(col)`, `$__timeFrom()`, `$__timeTo()`, `$__timeGroup(col, $__interval)`, `$__interval`; PromQL takes `$__interval`, `$__rate_interval`, `$__range`. Variables read `$name`, `${name}` or `[[name]]`; with **All** chosen, a SQL comparison with the variable drops out and PromQL reads `.*`.
+
+**Grafana import** turns a dashboard's JSON model into this HCL: panel types, grid sizes, rows (collapsed ones too), PromQL and SQL targets, legends, units, min/max, thresholds, custom / query / constant variables, time range and refresh. It lists what it couldn't carry over (Loki or Elasticsearch queries, plugin panels, annotations, links).
+
 ## Run
 
 Needs [NSH](https://nsh.dev/docs/getting-started) 0.7+ and Rust (nsh-o11y has a Rust crate; the first build takes a while).
@@ -32,7 +76,7 @@ Needs [NSH](https://nsh.dev/docs/getting-started) 0.7+ and Rust (nsh-o11y has a 
 nsh run .                        # desktop, hot reload
 nsh run . --target web           # browser
 nsh check .                      # type check
-nsh test .                       # 26 headless tests, GreptimeDB stubbed
+nsh test .                       # headless tests, GreptimeDB stubbed
 nsh package . --target windows   # or macos / linux / web
 ```
 
@@ -77,6 +121,6 @@ src/lib/lib.test.ts      unit tests
 
 ## Not yet
 
-- Perses-style saved dashboards
+- Drag-and-drop panel layout (the grid flows panels in order)
 - PromQL autocomplete, SQL autocomplete from the schema
 - Log pipeline editor with live preview as you type

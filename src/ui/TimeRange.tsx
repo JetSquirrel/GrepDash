@@ -1,5 +1,6 @@
 import { Text, View } from "nsh";
-import { MenuButton } from "nsh/base";
+import { PopMenu } from "./PopMenu";
+
 import { Icon } from "./icons";
 
 export interface RangeOption {
@@ -36,7 +37,7 @@ export const REFRESH: { id: string; label: string; ms: number }[] = [
 /** The time range menu: a clock, the range's name, a chevron. */
 export function TimeRangePicker(props: { value: string; onChange: (id: string) => void; testID?: string }) {
   return (
-    <MenuButton
+    <PopMenu
       testID={props.testID ?? "time-range"}
       accessibilityLabel={`Time range: ${rangeLabel(props.value)}`}
       items={RANGES.map((r) => ({ id: r.id, label: r.label, checked: r.id === props.value }))}
@@ -47,7 +48,7 @@ export function TimeRangePicker(props: { value: string; onChange: (id: string) =
         <Text class="text-sm text-foreground">{rangeLabel(props.value)}</Text>
         <Icon name="chevronDown" size={13} />
       </View>
-    </MenuButton>
+    </PopMenu>
   );
 }
 
@@ -55,7 +56,7 @@ export function TimeRangePicker(props: { value: string; onChange: (id: string) =
 export function RefreshPicker(props: { value: string; onChange: (id: string) => void; testID?: string }) {
   const on = () => props.value !== "off";
   return (
-    <MenuButton
+    <PopMenu
       testID={props.testID ?? "refresh-interval"}
       accessibilityLabel={`Auto refresh: ${props.value}`}
       items={REFRESH.map((r) => ({ id: r.id, label: r.id === "off" ? "Auto refresh off" : `Every ${r.label}`, checked: r.id === props.value }))}
@@ -66,6 +67,6 @@ export function RefreshPicker(props: { value: string; onChange: (id: string) => 
         <Text class={`text-xs ${on() ? "text-accent-foreground font-medium" : "text-muted-foreground"}`}>{on() ? props.value : "Auto"}</Text>
         <Icon name="chevronDown" size={12} />
       </View>
-    </MenuButton>
+    </PopMenu>
   );
 }

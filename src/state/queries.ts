@@ -16,8 +16,7 @@ export interface HistoryEntry {
   database: string;
 }
 
-export const DEFAULT_SQL = `-- Ctrl+Enter runs the statement under the caret's script; Shift+Ctrl+Enter explains it.
-SELECT table_name, table_type, engine, table_rows
+export const DEFAULT_SQL = `SELECT table_name, table_type, engine, table_rows
 FROM information_schema.tables
 WHERE table_schema = 'public'
 ORDER BY table_name;`;

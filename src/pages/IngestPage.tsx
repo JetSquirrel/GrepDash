@@ -138,13 +138,8 @@ export function IngestPage() {
       {tab() === "influx" ? (
         <Card style={{ flex: 1, gap: 12 }}>
           <View class="flex-row items-center" style={{ gap: 10 }}>
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text class="text-sm font-medium text-foreground">Write metrics as InfluxDB line protocol</Text>
-              <Text class="text-xs text-muted-foreground">
-                {`measurement,tag=value field=1.0 <timestamp> — each measurement becomes a table in ${connection().database}, tags its primary key.`}
-              </Text>
-            </View>
-            <Text class="text-xs text-muted-foreground">Timestamp precision</Text>
+            <View style={{ flex: 1 }} />
+            <Text class="text-xs text-muted-foreground">Precision</Text>
             <Segmented
               value={precision()}
               options={(["s", "ms", "us", "ns"] as Precision[]).map((p) => ({ value: p, label: p }))}
@@ -173,12 +168,6 @@ export function IngestPage() {
         </Card>
       ) : (
         <Card style={{ flex: 1, gap: 12 }}>
-          <View style={{ gap: 2 }}>
-            <Text class="text-sm font-medium text-foreground">Write logs through a pipeline</Text>
-            <Text class="text-xs text-muted-foreground">
-              The pipeline parses each record into columns. greptime_identity keeps the JSON keys as they are; build your own in Pipelines.
-            </Text>
-          </View>
           <View class="flex-row items-end" style={{ gap: 10 }}>
             <TextField label="Table" value={logTable()} onChange={(v) => logTable.set(v)} width={220} mono testID="logs-table" />
             <Dropdown label="Pipeline" value={pipeline()} items={pipelines().map((p) => ({ value: p, title: p, group: BUILTIN_PIPELINES.includes(p) ? "Built-in" : "Yours" }))} onChange={(v) => pipeline.set(v)} width={240} testID="logs-pipeline" />
@@ -195,8 +184,6 @@ export function IngestPage() {
                 testID="logs-format"
               />
             </View>
-            <View style={{ flex: 1 }} />
-            {pipeline() ? <Badge label={pipeline()!} tone="primary" mono /> : null}
           </View>
           <TextArea value={logBody()} onChange={(v) => logBody.set(v)} placeholder='{"timestamp": "2026-01-01T00:00:00Z", "level": "info", "message": "hello"}' flex testID="logs-body" />
           {result()}

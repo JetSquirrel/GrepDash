@@ -7,7 +7,7 @@ import { TRACES_TABLE } from "../lib/traces";
 import { openInQuery, openTrace, takeIntent, toast } from "../state/app";
 import { connection, dbVersion } from "../state/connection";
 import { Icon } from "../ui/icons";
-import { Badge, Button, Card, Dropdown, EmptyState, ErrorBox, KeyValue, SectionTitle, Spinner, TextField } from "../ui/kit";
+import { Badge, Button, Card, Dropdown, EmptyState, ErrorBox, KeyValue, SectionTitle, Spinner, TextField, WithHint } from "../ui/kit";
 import { rangeSeconds, TimeRangePicker } from "../ui/TimeRange";
 
 const LEVEL_COLUMNS = ["level", "severity", "severity_text", "log_level", "loglevel", "lvl"];
@@ -273,23 +273,24 @@ export function LogsPage() {
         <View class="flex-row flex-wrap items-center" style={{ gap: 6 }} testID="log-mapping">
           {loading() ? <Spinner size={12} /> : <Icon name="logs" size={13} />}
           <Text class="text-xs text-muted-foreground">{`${count().toLocaleString()} ${count() === 1 ? "line" : "lines"}`}</Text>
-          <Text class="text-xs text-muted-foreground">·</Text>
-          <Badge label={`time: ${mapping()!.time}`} mono />
-          <Badge label={`message: ${mapping()!.message}`} mono />
-          {mapping()!.level ? <Badge label={`level: ${mapping()!.level}`} mono /> : null}
-          {mapping()!.service ? <Badge label={`service: ${mapping()!.service}`} mono /> : null}
-          {mapping()!.traceId ? <Badge label={`trace: ${mapping()!.traceId}`} mono /> : null}
-          {live() ? <Badge label="● live" tone="success" /> : null}
+          <WithHint
+            hint={[`time: ${mapping()!.time}`, `message: ${mapping()!.message}`, mapping()!.level && `level: ${mapping()!.level}`, mapping()!.service && `service: ${mapping()!.service}`, mapping()!.traceId && `trace: ${mapping()!.traceId}`]
+              .filter(Boolean)
+              .join("  ·  ")}
+          >
+            <Icon name="info" size={12} />
+          </WithHint>
+          {live() ? <Badge label="live" tone="success" /> : null}
         </View>
       ) : null}
       <Card style={{ flex: 1 }} padded={false}>
         {!tableNames().length && !loading() ? (
-          <EmptyState icon="logs" title="No log tables" hint="Write logs through Ingest (with a pipeline), OTLP, or any table with a timestamp and a text column." testID="logs-empty" />
+          <EmptyState icon="logs" title="No log tables" hint="Any table with a timestamp and a text column reads as logs." testID="logs-empty" />
         ) : (
           <ResizablePanelGroup axis="horizontal" style={{ flex: 1 }} handleClass="bg-border w-px hover:bg-primary">
             <ResizablePanel minSize={400}>
               <View style={{ flex: 1, padding: 12 }}>
-                <LogView testID="logs" title={table() ?? "Logs"} data={store} onSelect={(e) => selected.set(e)} onTraceClick={(id) => hasTraces() && openTrace(id)} style={{ flex: 1 }} />
+                <LogView testID="logs" data={store} onSelect={(e) => selected.set(e)} onTraceClick={(id) => hasTraces() && openTrace(id)} style={{ flex: 1 }} />
               </View>
             </ResizablePanel>
             <ResizablePanel size={360} minSize={260} fixed visible={!!selected()}>
