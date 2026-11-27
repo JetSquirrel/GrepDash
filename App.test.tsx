@@ -1,67 +1,179 @@
 import { expect, open, test, type StubRequest } from "nsh/test";
 
 const DB = "http://localhost:4000";
+const now = Date.now();
 
 const records = (columns: [string, string][], rows: unknown[][]) => ({
   output: [{ records: { schema: { column_schemas: columns.map(([name, data_type]) => ({ name, data_type })) }, rows, total_rows: rows.length } }],
   execution_time_ms: 3,
 });
+const S = "String";
 
-/** A GreptimeDB that answers the dashboard's SQL by what the statement starts with. */
-function greptime(extra: Record<string, unknown> = {}) {
+/** What the fake answers SQL with: the first pattern that matches the statement. */
+const SQL_ROUTES: [RegExp, (q: string) => unknown][] = [
+  [/^SELECT version\(\)/i, () => records([["v", S]], [["1.3.1"]])],
+  [/^SHOW DATABASES/i, () => records([["Database", S]], [["public"], ["information_schema"]])],
+  [/^EXPLAIN ANALYZE/i, () => records([["stage", "UInt32"], ["node", "UInt32"], ["plan", S]], [[0, 0, "CooperativeExec metrics=[output_rows: 1]"]])],
+  [/^EXPLAIN /i, () => records([["plan_type", S], ["plan", S]], [["logical_plan", "TableScan: cpu"], ["physical_plan", "MergeScanExec"]])],
+  [
+    /FROM information_schema\.columns c JOIN/i,
+    () => records([["table_name", S], ["column_name", S], ["data_type", S]], [["cpu", "usage", "double"], ["cpu", "idle", "double"], ["app_logs", "message", "string"]]),
+  ],
+  [
+    /FROM information_schema\.columns WHERE table_schema/i,
+    () =>
+      records(
+        [["table_name", S], ["column_name", S], ["data_type", S], ["semantic_type", S]],
+        [
+          ["app_logs", "ts", "timestamp(3)", "TIMESTAMP"],
+          ["app_logs", "level", "string", "FIELD"],
+          ["app_logs", "message", "string", "FIELD"],
+          ["cpu", "ts", "timestamp(3)", "TIMESTAMP"],
+          ["cpu", "host", "string", "TAG"],
+          ["cpu", "usage", "double", "FIELD"],
+        ],
+      ),
+  ],
+  [
+    /FROM information_schema\.tables WHERE table_schema/i,
+    () =>
+      records(
+        [["table_name", S], ["table_type", S], ["engine", S], ["table_rows", "Int64"]],
+        [
+          ["app_logs", "BASE TABLE", "mito", 2],
+          ["cpu", "BASE TABLE", "mito", 3],
+          ["opentelemetry_traces", "BASE TABLE", "mito", 3],
+        ],
+      ),
+  ],
+  [
+    /^DESC TABLE "app_logs"/i,
+    () =>
+      records(
+        [["Column", S], ["Type", S], ["Key", S], ["Null", S], ["Default", S], ["Semantic Type", S]],
+        [
+          ["ts", "TimestampMillisecond", "PRI", "NO", "", "TIMESTAMP"],
+          ["level", "String", "", "YES", "", "FIELD"],
+          ["message", "String", "", "YES", "", "FIELD"],
+          ["trace_id", "String", "", "YES", "", "FIELD"],
+        ],
+      ),
+  ],
+  [
+    /^DESC TABLE "cpu"/i,
+    () =>
+      records(
+        [["Column", S], ["Type", S], ["Key", S], ["Null", S], ["Default", S], ["Semantic Type", S]],
+        [
+          ["ts", "TimestampMillisecond", "PRI", "NO", "", "TIMESTAMP"],
+          ["host", "String", "PRI", "YES", "", "TAG"],
+          ["usage", "Float64", "", "YES", "", "FIELD"],
+        ],
+      ),
+  ],
+  [/^SHOW CREATE TABLE "cpu"/i, () => records([["Table", S], ["Create Table", S]], [["cpu", 'CREATE TABLE IF NOT EXISTS "cpu" (\n  "ts" TIMESTAMP(3) NOT NULL\n)']])],
+  [
+    /^SELECT \* FROM "app_logs"/i,
+    () =>
+      records(
+        [["ts", "TimestampMillisecond"], ["level", S], ["message", S], ["trace_id", S]],
+        [
+          [now - 1000, "error", "payment gateway timeout", "t1"],
+          [now - 2000, "info", "GET /api/cart 200", null],
+        ],
+      ),
+  ],
+  [/^SELECT \* FROM "cpu"/i, () => records([["ts", "TimestampMillisecond"], ["host", S], ["usage", "Float64"]], [[now, "a", 1.5], [now - 1000, "b", 2.5], [now - 2000, "a", 3]])],
+  [/^select ts, host, usage/i, () => records([["ts", "TimestampMillisecond"], ["host", S], ["usage", "Float64"]], [[1000, "a", 1], [2000, "a", 2]])],
+  [/^select \* from nope/i, () => ({ __status: 400, code: 4001, error: "Table not found: greptime.public.nope" })],
+  [/opentelemetry_traces_services/i, () => records([["service_name", S]], [["checkout"], ["frontend"]])],
+  [/^SELECT trace_id, max\("timestamp"\)/i, () => records([["trace_id", S], ["last_seen", "TimestampNanosecond"]], [["t1", `${now}000000`]])],
+  [
+    /^SELECT trace_id, service_name, span_name, parent_span_id/i,
+    () =>
+      records(
+        [["trace_id", S], ["service_name", S], ["span_name", S], ["parent_span_id", S], ["timestamp", "TimestampNanosecond"], ["duration_nano", "Int64"], ["span_status_code", S]],
+        [
+          ["t1", "frontend", "GET /checkout", null, `${now}000000`, 50_000_000, "STATUS_CODE_ERROR"],
+          ["t1", "checkout", "PlaceOrder", "s1", `${now + 2}000000`, 40_000_000, "STATUS_CODE_ERROR"],
+        ],
+      ),
+  ],
+  [
+    /^SELECT \* FROM "opentelemetry_traces" WHERE trace_id = 't1'/i,
+    () =>
+      records(
+        [["timestamp", "TimestampNanosecond"], ["duration_nano", "Int64"], ["trace_id", S], ["span_id", S], ["parent_span_id", S], ["span_name", S], ["service_name", S], ["span_kind", S], ["span_status_code", S], ["span_attributes.http.route", S]],
+        [
+          [`${now}000000`, 50_000_000, "t1", "s1", null, "GET /checkout", "frontend", "SPAN_KIND_SERVER", "STATUS_CODE_ERROR", "/checkout"],
+          [`${now + 2}000000`, 40_000_000, "t1", "s2", "s1", "PlaceOrder", "checkout", "SPAN_KIND_SERVER", "STATUS_CODE_ERROR", null],
+        ],
+      ),
+  ],
+  [/FROM greptime_private\.pipelines GROUP BY name/i, () => records([["name", S], ["created_at", "TimestampNanosecond"]], [["nginx", "1795762634322593400"]])],
+  [/FROM greptime_private\.pipelines WHERE name = 'nginx'/i, () => records([["name", S], ["created_at", "TimestampNanosecond"], ["pipeline", S]], [["nginx", "1795762634322593400", "version: 2\nprocessors: []\n"]])],
+  [
+    /FROM information_schema\.flows/i,
+    () =>
+      records(
+        [["flow_name", S], ["flow_definition", S], ["sink_table_name", S], ["source_table_names", S], ["comment", S], ["expire_after", "Int64"], ["created_time", "TimestampMillisecond"], ["last_execution_time", "TimestampMillisecond"]],
+        [["cpu_5m", "SELECT avg(usage) FROM cpu", "greptime.public.cpu_5m_sink", "greptime.public.cpu", "5 minute averages", 86400, now - 60_000, now - 5000]],
+      ),
+  ],
+];
+
+interface Seen {
+  sql: string[];
+  requests: StubRequest[];
+}
+
+/** A GreptimeDB on localhost:4000 that answers what the dashboard asks. */
+function greptime(seen: Seen = { sql: [], requests: [] }, extra: Record<string, unknown> = {}) {
   const sqlOf = (r: StubRequest) => new URLSearchParams(r.body ?? "").get("sql") ?? "";
+  const log = (r: StubRequest) => {
+    seen.requests.push(r);
+    return r;
+  };
   return {
-    [`GET ${DB}/health`]: { body: {} },
+    [`GET ${DB}/health`]: (r: StubRequest) => (log(r), { body: {} }),
     [`POST ${DB}/v1/sql*`]: (r: StubRequest) => {
+      log(r);
       const q = sqlOf(r);
-      if (/^SELECT version\(\)/i.test(q)) return { body: records([["v", "String"]], [["1.3.1"]]) };
-      if (/^SHOW DATABASES/i.test(q)) return { body: records([["Database", "String"]], [["public"], ["information_schema"]]) };
-      if (/information_schema\.tables WHERE table_schema/i.test(q))
-        return { body: records([["table_name", "String"], ["table_type", "String"], ["engine", "String"], ["table_rows", "Int64"]], [["app_logs", "BASE TABLE", "mito", 2], ["cpu", "BASE TABLE", "mito", 3]]) };
-      if (/^DESC TABLE "app_logs"/i.test(q))
-        return {
-          body: records(
-            [["Column", "String"], ["Type", "String"], ["Key", "String"], ["Null", "String"], ["Default", "String"], ["Semantic_type", "String"]],
-            [
-              ["ts", "TimestampMillisecond", "PRI", "NO", "", "TIMESTAMP"],
-              ["level", "String", "", "YES", "", "FIELD"],
-              ["message", "String", "", "YES", "", "FIELD"],
-            ],
-          ),
-        };
-      if (/^SELECT \* FROM "app_logs"/i.test(q))
-        return { body: records([["ts", "TimestampMillisecond"], ["level", "String"], ["message", "String"]], [[Date.now() - 1000, "error", "payment gateway timeout"], [Date.now() - 2000, "info", "GET /api/cart 200"]]) };
-      if (/FROM information_schema.columns c JOIN/i.test(q))
-        return { body: records([["table_name", "String"], ["column_name", "String"], ["data_type", "String"]], [["cpu", "usage", "double"], ["cpu", "idle", "double"], ["app_logs", "message", "string"]]) };
-      if (/^select ts, host, cpu/i.test(q))
-        return { body: records([["ts", "TimestampMillisecond"], ["host", "String"], ["cpu", "Float64"]], [[1000, "a", 1], [2000, "a", 2]]) };
-      if (/^select \* from nope/i.test(q)) return { status: 400, body: { code: 4001, error: "Table not found: greptime.public.nope" } };
-      return { body: records([["a", "Int64"]], [[1]]) };
+      seen.sql.push(q);
+      const route = SQL_ROUTES.find(([re]) => re.test(q));
+      const body: any = route ? route[1](q) : records([["a", "Int64"]], [[1]]);
+      return { status: body.__status ?? 200, body };
     },
-    [`GET ${DB}/v1/prometheus/api/v1/label/__name__/values*`]: { body: { status: "success", data: ["host_stats", "http_requests_total"] } },
+    [`GET ${DB}/v1/prometheus/api/v1/label/__name__/values*`]: { body: { status: "success", data: ["up"] } },
+    [`GET ${DB}/v1/prometheus/api/v1/labels*`]: { body: { status: "success", data: ["__name__", "host"] } },
+    [`GET ${DB}/v1/prometheus/api/v1/label/host/values*`]: { body: { status: "success", data: ["web-1", "web-2"] } },
     [`GET ${DB}/v1/prometheus/api/v1/query_range*`]: (r: StubRequest) => {
+      log(r);
       const p = new URL(r.url).searchParams;
       const start = Number(p.get("start"));
-      return { body: { status: "success", data: { resultType: "matrix", result: [{ metric: { __name__: p.get("query")!, host: "web-1" }, values: [[start, "1"], [start + 12, "2"]] }] } } };
+      return { body: { status: "success", data: { resultType: "matrix", result: [{ metric: { __name__: "up", host: "web-1" }, values: [[start, "1"], [start + 12, "2"]] }] } } };
     },
+    [`POST ${DB}/v1/influxdb/write*`]: (r: StubRequest) => (log(r), { status: 204 }),
+    [`POST ${DB}/v1/events/pipelines/dryrun*`]: (r: StubRequest) => (
+      log(r),
+      { body: [{ schema: [{ name: "method", data_type: "STRING", column_type: "TAG" }], rows: [[{ value: "GET", key: "method" }]] }] }
+    ),
     ...extra,
   };
 }
 
-const big = { width: 1280, height: 800 };
+const size = { width: 1400, height: 900 };
+const tabs = (sql: string) => ({ "grepdash.tabs": JSON.stringify({ tabs: [{ id: "a", title: "q", sql }], active: "a" }) });
 
 test("connects and shows the server version", async () => {
-  const app = await open("./App.tsx", { network: greptime(), ...big });
-  await app.waitUntil(() => app.texts().some((t) => t.includes("1.3.1")));
-  expect(app.texts().find((t) => t.includes("1.3.1"))).toBe("http://localhost:4000 · public · 1.3.1");
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.waitFor("text:GreptimeDB 1.3.1");
+  expect(app.texts()).toContain("SQL Query");
 });
 
-/** The code editor takes no typed text in tests: a test's SQL is the one the app kept from last time. */
-const withSql = (sql: string) => ({ storage: { "grepdash.sql": sql } });
-
-test("runs SQL and shows rows, then a chart", async () => {
-  const app = await open("./App.tsx", { network: greptime(), ...big, ...withSql("select ts, host, cpu from host_stats") });
-  await app.waitFor("text:Run a query to see its results");
+test("runs SQL from the shortcut, shows rows, then a chart", async () => {
+  const app = await open("./App.tsx", { network: greptime(), storage: tabs("select ts, host, usage from cpu"), ...size });
+  await app.waitFor("text:GreptimeDB 1.3.1");
   await app.keyboard.press("mod+enter");
   await app.waitFor("id:results");
   expect(app.texts()).toContain("2 rows");
@@ -69,71 +181,130 @@ test("runs SQL and shows rows, then a chart", async () => {
   await app.waitFor("id:query-chart");
 });
 
-test("shows a query's error", async () => {
-  const app = await open("./App.tsx", { network: greptime(), ...big, ...withSql("select * from nope") });
+test("shows a query's error and keeps it in history", async () => {
+  const app = await open("./App.tsx", { network: greptime(), storage: tabs("select * from nope"), ...size });
   await app.press("id:run");
   await app.waitFor("id:error");
   expect(app.texts()).toContain("Table not found: greptime.public.nope");
+  await app.press("id:side-history");
+  await app.waitFor("label:select * from nope");
 });
 
-test("charts a PromQL query from the metric list", async () => {
-  const app = await open("./App.tsx", { network: greptime(), ...big });
-  await app.press("id:tab-metrics");
-  await app.press("label:host_stats");
+test("explains a query", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), storage: tabs("select * from cpu;"), ...size });
+  await app.press("id:explain");
+  await app.waitFor("id:plan");
+  expect(seen.sql).toContain("EXPLAIN select * from cpu");
+});
+
+test("the schema explorer lists the tables", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.waitFor("id:schema-tree");
+  expect(app.texts()).toContain("app_logs");
+  expect(app.texts()).toContain("3 tables · double-press a table to preview, a column to insert it");
+});
+
+test("charts a metric and lists its series", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.press("id:nav-metrics");
+  await app.waitFor('label:cpu{__field__="usage"}');
+  expect(app.texts()).toContain("up");
+  await app.press("label:up");
   await app.waitFor("id:promql-chart");
-  expect(app.value("id:promql")).toBe("host_stats");
-  expect(app.texts()).toContain('cpu{__field__="usage"}');
-  expect(app.texts()).toContain("Metrics (4)");
-  expect(app.texts().some((t) => t.startsWith("1 series · step 12s"))).toBe(true);
+  expect(app.value("id:promql")).toBe("up");
+  await app.waitFor("id:series-table");
+  await app.waitFor("id:label-chip-host");
 });
 
-test("reads a logs table", async () => {
-  const app = await open("./App.tsx", { network: greptime(), ...big });
-  await app.press("id:tab-logs");
+test("reads a logs table and opens a line", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.press("id:nav-logs");
   await app.waitFor("id:log-mapping");
-  expect(app.texts().find((t) => t.includes("lines · time"))).toBe("2 lines · time ts · message message · level level");
+  expect(app.texts()).toContain("2 lines");
+  expect(app.texts()).toContain("level: level");
 });
 
-test("opens a table from the browser in the query page", async () => {
-  const app = await open("./App.tsx", { network: greptime(), ...big });
-  await app.press("id:tab-tables");
-  await app.press("label:app_logs");
+test("finds traces and opens the slowest failure", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.press("id:nav-traces");
+  await app.waitFor("id:waterfall");
+  expect(app.texts()).toContain("frontend · GET /checkout");
+  expect(app.texts()).toContain("2 errors");
+  await app.waitFor("id:span-details");
+});
+
+test("browses a table's columns and DDL, then queries it", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.press("id:nav-tables");
+  await app.press("label:cpu");
   await app.waitFor("id:columns");
+  expect(app.texts()).toContain("public.cpu");
+  await app.press("id:table-tab-ddl");
+  await app.waitFor("id:ddl");
   await app.press("id:query-table");
   await app.waitFor("id:results");
-  expect(app.texts()).toContain("2 rows");
+  expect(app.texts()).toContain("3 rows");
 });
 
-test("saves the connection without the password unless asked", async () => {
-  const app = await open("./App.tsx", { network: greptime(), ...big });
-  await app.press("id:tab-settings");
+test("writes line protocol", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.press("id:nav-ingest");
+  await app.press("id:influx-sample");
+  await app.press("id:influx-write");
+  await app.waitFor("id:ingest-done");
+  const write = seen.requests.find((r) => r.url.includes("/v1/influxdb/write"))!;
+  expect(write.url).toContain("precision=ms");
+  expect(write.body!.split("\n").length).toBe(4);
+});
+
+test("opens a pipeline and dry-runs it", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.press("id:nav-pipelines");
+  await app.press("label:nginx");
+  await app.waitFor("id:pipeline-yaml");
+  await app.press("id:pipeline-dryrun");
+  await app.waitFor("id:dryrun-result");
+  const dry = seen.requests.find((r) => r.url.includes("/dryrun"))!;
+  expect(JSON.parse(dry.body!).pipeline).toBe("version: 2\nprocessors: []\n");
+});
+
+test("lists flows", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.press("id:nav-flows");
+  await app.waitFor("id:flow-detail");
+  expect(app.texts()).toContain("5 minute averages");
+});
+
+test("saves a connection without its password unless asked", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.press("id:nav-settings");
   await app.clear("id:conn-db");
   await app.type("id:conn-db", "metrics");
   await app.type("id:conn-pass", "secret");
   await app.press("id:conn-save");
-  await app.waitUntil(() => !!app.storage()["grepdash.connection"]);
-  const saved = JSON.parse(app.storage()["grepdash.connection"]);
-  expect(saved.database).toBe("metrics");
-  expect(saved.password).toBe("");
+  await app.waitUntil(() => (app.storage()["grepdash.connections"] ?? "").includes("metrics"));
+  const saved = JSON.parse(app.storage()["grepdash.connections"]);
+  expect(saved.profiles[0].conn.database).toBe("metrics");
+  expect(saved.profiles[0].conn.password).toBe("");
 });
 
 test("sends basic auth when a user is set", async () => {
-  let auth = "";
+  const seen: Seen = { sql: [], requests: [] };
   const app = await open("./App.tsx", {
-    ...big,
-    storage: { "grepdash.connection": JSON.stringify({ url: DB, database: "public", username: "u", password: "p", remember: true, timezone: "+00:00" }) },
-    network: greptime({
-      [`GET ${DB}/health`]: (r: StubRequest) => {
-        auth = r.headers.authorization ?? r.headers.Authorization ?? "";
-        return { body: {} };
-      },
-    }),
+    ...size,
+    storage: { "grepdash.connections": JSON.stringify({ active: "x", profiles: [{ id: "x", name: "prod", remember: true, conn: { url: DB, database: "public", username: "u", password: "p", timezone: "+00:00" } }] }) },
+    network: greptime(seen),
   });
-  await app.waitUntil(() => auth !== "");
-  expect(auth).toBe(`Basic ${btoa("u:p")}`);
+  await app.waitFor("text:GreptimeDB 1.3.1");
+  const h = seen.requests[0].headers;
+  expect(h.authorization ?? h.Authorization).toBe(`Basic ${btoa("u:p")}`);
+  expect(h["x-greptime-timezone"]).toBe("+00:00");
 });
 
 test("says when GreptimeDB is unreachable", async () => {
-  const app = await open("./App.tsx", { ...big, network: greptime({ [`GET ${DB}/health`]: { error: "connection refused" } }) });
-  await app.waitUntil(() => app.texts().some((t) => t.startsWith("Not connected")));
+  const app = await open("./App.tsx", { ...size, network: greptime(undefined, { [`GET ${DB}/health`]: { error: "connection refused" } }) });
+  await app.waitFor("text:Disconnected");
 });

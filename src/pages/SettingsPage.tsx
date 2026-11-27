@@ -1,68 +1,179 @@
-import { signal, Text, View } from "nsh";
+import { appInfo, effect, openUrl, Scroll, signal, Text, untracked, View } from "nsh";
 import { Switch } from "nsh/base";
-import { connection, DEFAULT_CONNECTION, rememberPassword, saveConnection } from "../config";
-import { health, type Connection } from "../greptime";
-import { Btn, ErrorBox, Field } from "../ui";
-import { checkConnection } from "../status";
+import { errorMessage, health } from "../lib/greptime";
+import { prefs, setPrefs, toast, type Theme } from "../state/app";
+import { activeId, addProfile, DEFAULT_CONNECTION, profiles, removeProfile, saveProfile, useProfile, type Profile } from "../state/connection";
+import { confirmDanger } from "../ui/confirm";
+import { Icon } from "../ui/icons";
+import { Badge, Button, Card, ErrorBox, Segmented, SectionTitle, TextField } from "../ui/kit";
 
 export function SettingsPage() {
-  const draft = signal<Connection>({ ...connection() });
-  const remember = signal(rememberPassword());
+  const editing = signal<string>(activeId());
+  const draft = signal<Profile>({ ...profiles().find((p) => p.id === activeId())! });
   const testing = signal(false);
-  const result = signal<string | null>(null);
-  const error = signal<string | null>(null);
-  const set = (k: keyof Connection) => (v: string) => draft.update((d) => ({ ...d, [k]: v }));
+  const testResult = signal<{ ok: boolean; text: string } | null>(null);
+
+  effect(() => {
+    const id = editing();
+    untracked(() => {
+      const p = profiles().find((x) => x.id === id);
+      if (p) draft.set({ ...p, conn: { ...p.conn } });
+      testResult.set(null);
+    });
+  });
+
+  const set = (k: keyof Profile["conn"]) => (v: string) => draft.update((d) => ({ ...d, conn: { ...d.conn, [k]: v } }));
 
   const test = async () => {
     testing.set(true);
-    result.set(null);
-    error.set(null);
+    testResult.set(null);
     try {
-      const v = await health(draft());
-      result.set(`Connected · ${v || "GreptimeDB"}`);
+      const v = await health(draft().conn);
+      testResult.set({ ok: true, text: `Connected · GreptimeDB ${v}` });
     } catch (e) {
-      error.set(e instanceof Error ? e.message : String(e));
+      testResult.set({ ok: false, text: errorMessage(e) });
     } finally {
       testing.set(false);
     }
   };
-  const save = async () => {
-    await saveConnection({ ...draft(), url: draft().url.trim() || DEFAULT_CONNECTION.url }, remember());
-    result.set("Saved");
-    void checkConnection();
+  const save = () => {
+    const d = draft();
+    saveProfile({ ...d, name: d.name.trim() || "Untitled", conn: { ...d.conn, url: d.conn.url.trim() || DEFAULT_CONNECTION.url, database: d.conn.database.trim() || "public" } });
+    toast("Connection saved", "success", d.name);
+    if (d.id === activeId()) useProfile(d.id);
+  };
+  const remove = async () => {
+    const d = draft();
+    if (!(await confirmDanger(`Remove ${d.name}?`, "Only the saved connection is removed; nothing changes in the database.", "Remove"))) return;
+    removeProfile(d.id);
+    editing.set(activeId());
   };
 
   return (
-    <View style={{ flex: 1, alignItems: "center" }}>
-      <View class="rounded-xl border border-border bg-card px-5 py-4" style={{ width: "100%", maxWidth: 620, gap: 12 }}>
-        <Text class="text-lg font-semibold text-foreground">Connection</Text>
-        <Text class="text-xs text-muted-foreground">
-          GreptimeDB's HTTP endpoint: port 4000 for a standalone server, or the HTTPS endpoint of a GreptimeCloud instance.
-        </Text>
-        <Field label="URL" value={draft().url} onChange={set("url")} placeholder="http://localhost:4000" testID="conn-url" onSubmit={() => void test()} />
-        <View class="flex-row flex-wrap" style={{ gap: 12 }}>
-          <Field label="Database" value={draft().database} onChange={set("database")} placeholder="public" testID="conn-db" />
-          <Field label="Timezone" value={draft().timezone} onChange={set("timezone")} placeholder="+08:00 or Asia/Shanghai" testID="conn-tz" />
+    <Scroll style={{ flex: 1 }} contentStyle={{ padding: 20, alignItems: "center" }}>
+      <View style={{ width: "100%", maxWidth: 920, gap: 16 }}>
+        <Card style={{ gap: 14 }}>
+          <SectionTitle title="Connections" right={<Button label="Add" icon="plus" size="sm" variant="outline" onPress={() => editing.set(addProfile().id)} testID="conn-add" />} />
+          <View style={{ flexDirection: "row", gap: 16 }}>
+            <View style={{ width: 230, gap: 4 }}>
+              <Each of={profiles()} key={(p) => p.id}>
+                {(p) => (
+                  <View
+                    role="button"
+                    testID={`conn-${p().id}`}
+                    accessibilityLabel={p().name}
+                    accessibilityState={{ selected: editing() === p().id }}
+                    onPress={() => editing.set(p().id)}
+                    class={`rounded-md border px-3 py-2 ${editing() === p().id ? "border-primary bg-accent" : "border-border hover:bg-accent"}`}
+                    style={{ gap: 2 }}
+                  >
+                    <View class="flex-row items-center" style={{ gap: 6 }}>
+                      <Icon name="server" size={14} color={editing() === p().id ? "primary" : "muted-foreground"} />
+                      <Text class="text-sm font-medium text-foreground" style={{ flex: 1, numberOfLines: 1 }}>
+                        {p().name}
+                      </Text>
+                      {activeId() === p().id ? <Badge label="active" tone="success" /> : null}
+                    </View>
+                    <Text class="font-mono text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                      {p().conn.url}
+                    </Text>
+                  </View>
+                )}
+              </Each>
+            </View>
+            <View style={{ flex: 1, gap: 12 }}>
+              <View class="flex-row" style={{ gap: 12 }}>
+                <TextField label="Name" value={draft().name} onChange={(v) => draft.update((d) => ({ ...d, name: v }))} testID="conn-name" />
+                <TextField label="Default database" value={draft().conn.database} onChange={set("database")} placeholder="public" testID="conn-db" />
+              </View>
+              <TextField label="HTTP endpoint" value={draft().conn.url} onChange={set("url")} placeholder="http://localhost:4000" mono block testID="conn-url" onSubmit={() => void test()} />
+              <View class="flex-row" style={{ gap: 12 }}>
+                <TextField label="Username" value={draft().conn.username} onChange={set("username")} placeholder="optional" testID="conn-user" />
+                <TextField label="Password" value={draft().conn.password} onChange={set("password")} placeholder="optional" masked testID="conn-pass" />
+              </View>
+              <View class="flex-row items-end" style={{ gap: 12 }}>
+                <TextField label="Timezone" value={draft().conn.timezone} onChange={set("timezone")} placeholder="+08:00 or Asia/Shanghai" width={220} testID="conn-tz" />
+                <View class="flex-row items-center" style={{ gap: 8, height: 32 }}>
+                  <Switch
+                    testID="remember"
+                    accessibilityLabel="Remember password"
+                    checked={draft().remember}
+                    onChange={(e) => draft.update((d) => ({ ...d, remember: e.checked }))}
+                    trackClass="h-5 w-9 rounded-full bg-input checked:bg-primary"
+                    thumbClass="m-0.5 h-4 w-4 rounded-full bg-background shadow-sm checked:translate-x-4"
+                  />
+                  <Text class="text-sm text-foreground">Remember password on this device</Text>
+                </View>
+              </View>
+              {testResult() ? (
+                testResult()!.ok ? (
+                  <View class="flex-row items-center rounded-md border border-success/40 bg-success/10 px-3 py-2" style={{ gap: 8 }} testID="conn-result">
+                    <Icon name="check" size={16} color="success" />
+                    <Text class="text-sm text-foreground">{testResult()!.text}</Text>
+                  </View>
+                ) : (
+                  <ErrorBox message={testResult()!.text} />
+                )
+              ) : null}
+              <View class="flex-row items-center" style={{ gap: 8 }}>
+                {profiles().length > 1 ? <Button label="Remove" icon="trash" variant="ghost" onPress={() => void remove()} testID="conn-remove" /> : null}
+                <View style={{ flex: 1 }} />
+                <Button label="Test connection" icon="link" variant="outline" busy={testing()} onPress={() => void test()} testID="conn-test" />
+                {activeId() !== draft().id ? (
+                  <Button
+                    label="Save & use"
+                    variant="outline"
+                    onPress={() => {
+                      save();
+                      useProfile(draft().id);
+                    }}
+                    testID="conn-use"
+                  />
+                ) : null}
+                <Button label="Save" icon="save" variant="primary" onPress={save} testID="conn-save" />
+              </View>
+            </View>
+          </View>
+        </Card>
+        <View style={{ flexDirection: "row", gap: 16 }}>
+          <Card style={{ flex: 1, gap: 12 }}>
+            <SectionTitle title="Appearance" />
+            <Segmented<Theme>
+              value={prefs().theme}
+              options={[
+                { value: "system", label: "System", icon: "monitor" },
+                { value: "light", label: "Light", icon: "sun" },
+                { value: "dark", label: "Dark", icon: "moon" },
+              ]}
+              onChange={(v) => setPrefs({ theme: v })}
+              testID="theme"
+            />
+          </Card>
+          <Card style={{ flex: 1, gap: 12 }}>
+            <SectionTitle title="Queries" />
+            <View class="flex-row items-center" style={{ gap: 10 }}>
+              <Text class="text-sm text-foreground" style={{ flex: 1 }}>
+                Rows in table previews
+              </Text>
+              <TextField
+                value={String(prefs().previewLimit)}
+                onChange={(v) => setPrefs({ previewLimit: Math.min(Math.max(parseInt(v, 10) || 1, 1), 100_000) })}
+                width={100}
+                numeric
+                testID="preview-limit"
+              />
+            </View>
+          </Card>
         </View>
-        <View class="flex-row flex-wrap" style={{ gap: 12 }}>
-          <Field label="Username" value={draft().username} onChange={set("username")} placeholder="optional" testID="conn-user" />
-          <Field label="Password" value={draft().password} onChange={set("password")} masked placeholder="optional" testID="conn-pass" />
-        </View>
-        <View class="flex-row items-center" style={{ gap: 8 }}>
-          <Switch testID="remember" accessibilityLabel="Remember password" checked={remember()} onChange={(e) => remember.set(e.checked)} />
-          <Text class="text-sm text-foreground">Remember password on this device</Text>
-        </View>
-        {error() ? <ErrorBox message={error()!} /> : null}
-        {result() ? (
-          <Text class="text-sm text-foreground" testID="conn-result">
-            {result()!}
-          </Text>
-        ) : null}
-        <View class="flex-row" style={{ gap: 8, justifyContent: "flex-end" }}>
-          <Btn label={testing() ? "Testing…" : "Test connection"} onPress={() => void test()} disabled={testing()} testID="conn-test" />
-          <Btn label="Save" primary onPress={() => void save()} testID="conn-save" />
-        </View>
+        <Card style={{ gap: 8 }}>
+          <SectionTitle title="About" />
+          <Text class="text-sm text-foreground">{`GrepDash ${appInfo().version} — an unofficial dashboard for GreptimeDB, built with NSH and nsh-o11y.`}</Text>
+          <View class="flex-row" style={{ gap: 8 }}>
+            <Button label="Source" icon="external" variant="ghost" size="sm" onPress={() => void openUrl("https://github.com/JetSquirrel/GrepDash")} />
+            <Button label="GreptimeDB docs" icon="external" variant="ghost" size="sm" onPress={() => void openUrl("https://docs.greptime.com")} />
+          </View>
+        </Card>
       </View>
-    </View>
+    </Scroll>
   );
 }

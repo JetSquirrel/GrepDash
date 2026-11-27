@@ -1,55 +1,47 @@
-import { colorScheme, mount, setColorScheme, signal, Text, View } from "nsh";
-import { connection, loadConnection } from "./src/config";
-import { loadQuery, page, type Page } from "./src/nav";
+import { mount, signal, View } from "nsh";
+import { FlowsPage } from "./src/pages/FlowsPage";
+import { IngestPage } from "./src/pages/IngestPage";
 import { LogsPage } from "./src/pages/LogsPage";
 import { MetricsPage } from "./src/pages/MetricsPage";
-import { QueryPage } from "./src/pages/QueryPage";
+import { PipelinesPage } from "./src/pages/PipelinesPage";
+import { QueryPage } from "./src/pages/query/QueryPage";
 import { SettingsPage } from "./src/pages/SettingsPage";
 import { TablesPage } from "./src/pages/TablesPage";
-import { checkConnection, status } from "./src/status";
-import { Btn } from "./src/ui";
+import { TracesPage } from "./src/pages/TracesPage";
+import { Sidebar } from "./src/shell/Sidebar";
+import { Toasts } from "./src/shell/Toasts";
+import { TopBar } from "./src/shell/TopBar";
+import { loadPrefs, page } from "./src/state/app";
+import { checkConnection, loadConnections } from "./src/state/connection";
+import { loadQueries } from "./src/state/queries";
+import { Loading } from "./src/ui/kit";
 
-const TABS: { id: Page; label: string }[] = [
-  { id: "query", label: "Query" },
-  { id: "metrics", label: "Metrics" },
-  { id: "logs", label: "Logs" },
-  { id: "tables", label: "Tables" },
-  { id: "settings", label: "Settings" },
-];
-
-function StatusBadge() {
-  const color = () => {
-    const s = status().state;
-    return s === "ok" ? "#1baf7a" : s === "error" ? "#e34948" : "#c98a1b";
-  };
-  const text = () => {
-    const s = status();
-    return s.state === "ok"
-      ? `${connection().url} · ${connection().database}${s.version ? ` · ${s.version}` : ""}`
-      : s.state === "error"
-        ? `Not connected: ${s.message}`
-        : `Connecting to ${connection().url}…`;
-  };
-  return (
-    <View
-      role="button"
-      testID="status"
-      accessibilityLabel={text()}
-      onPress={() => (status().state === "error" ? page.set("settings") : void checkConnection())}
-      class="flex-row items-center rounded-md px-2 py-1 hover:bg-accent"
-      style={{ gap: 6, flexShrink: 1, minWidth: 0 }}
-    >
-      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color() }} />
-      <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }} testID="status-text">
-        {text()}
-      </Text>
-    </View>
-  );
+function renderPage() {
+  switch (page()) {
+    case "query":
+      return <QueryPage />;
+    case "metrics":
+      return <MetricsPage />;
+    case "logs":
+      return <LogsPage />;
+    case "traces":
+      return <TracesPage />;
+    case "tables":
+      return <TablesPage />;
+    case "ingest":
+      return <IngestPage />;
+    case "pipelines":
+      return <PipelinesPage />;
+    case "flows":
+      return <FlowsPage />;
+    case "settings":
+      return <SettingsPage />;
+  }
 }
 
 function App() {
   const ready = signal(false);
-  Promise.all([loadConnection(), loadQuery()]).then(() => {
+  Promise.all([loadPrefs(), loadConnections(), loadQueries()]).then(() => {
     ready.set(true);
     void checkConnection();
   });
@@ -57,51 +49,22 @@ function App() {
   return (
     <View
       class="bg-background pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]"
-      style={{ flex: 1 }}
+      style={{ flex: 1, flexDirection: "row" }}
     >
-      <View style={{ flex: 1, padding: 16, gap: 12 }}>
-        <View class="flex-row flex-wrap items-center" style={{ gap: 12 }}>
-          <View style={{ gap: 0 }}>
-            <Text class="text-lg font-semibold text-foreground">GrepDash</Text>
-            <Text class="text-xs text-muted-foreground">GreptimeDB dashboard (unofficial)</Text>
+      {!ready() ? (
+        <Loading label="Starting…" />
+      ) : (
+        <View style={{ flex: 1, flexDirection: "row" }}>
+          <Sidebar />
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <TopBar />
+            <View style={{ flex: 1, minHeight: 0 }} testID={`page-${page()}`}>
+              {renderPage()}
+            </View>
           </View>
-          <View role="tablist" class="flex-row rounded-lg bg-secondary p-1" style={{ gap: 2 }}>
-            <Each of={TABS}>
-              {(t) => (
-                <View
-                  role="tab"
-                  testID={`tab-${t().id}`}
-                  accessibilityLabel={t().label}
-                  accessibilityState={{ selected: page() === t().id }}
-                  onPress={() => page.set(t().id)}
-                  class={`rounded-md px-3 py-1 ${page() === t().id ? "bg-background" : "hover:bg-accent"}`}
-                >
-                  <Text class={`text-sm ${page() === t().id ? "text-foreground font-medium" : "text-muted-foreground"}`}>{t().label}</Text>
-                </View>
-              )}
-            </Each>
-          </View>
-          <View style={{ flex: 1, minWidth: 0, flexDirection: "row", justifyContent: "flex-end" }}>
-            <StatusBadge />
-          </View>
-          <Btn
-            label={colorScheme() === "dark" ? "Light" : "Dark"}
-            onPress={() => setColorScheme(colorScheme() === "dark" ? "light" : "dark")}
-            testID="scheme"
-          />
+          <Toasts />
         </View>
-        {!ready() ? null : page() === "query" ? (
-          <QueryPage />
-        ) : page() === "metrics" ? (
-          <MetricsPage />
-        ) : page() === "logs" ? (
-          <LogsPage />
-        ) : page() === "tables" ? (
-          <TablesPage />
-        ) : (
-          <SettingsPage />
-        )}
-      </View>
+      )}
     </View>
   );
 }

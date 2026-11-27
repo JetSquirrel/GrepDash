@@ -1,0 +1,87 @@
+import { setColorScheme, signal } from "nsh";
+import { load, save } from "./store";
+
+export type Page = "query" | "metrics" | "logs" | "traces" | "tables" | "ingest" | "pipelines" | "flows" | "settings";
+
+export const page = signal<Page>("query");
+
+export type Theme = "system" | "light" | "dark";
+
+export interface Prefs {
+  theme: Theme;
+  sidebarCollapsed: boolean;
+  /** Rows the explorers' generated queries ask for. */
+  previewLimit: number;
+}
+
+export const prefs = signal<Prefs>({ theme: "system", sidebarCollapsed: false, previewLimit: 100 });
+
+export async function loadPrefs() {
+  const saved = await load<Partial<Prefs>>("prefs");
+  if (saved) prefs.set({ ...prefs(), ...saved });
+  setColorScheme(prefs().theme);
+}
+
+export function setPrefs(p: Partial<Prefs>) {
+  prefs.set({ ...prefs(), ...p });
+  if (p.theme) setColorScheme(p.theme);
+  save("prefs", prefs());
+}
+
+// ---------------------------------------------------------------- toasts
+
+export type ToastKind = "info" | "success" | "error";
+export interface ToastItem {
+  id: number;
+  kind: ToastKind;
+  title: string;
+  detail?: string;
+}
+
+export const toasts = signal<ToastItem[]>([]);
+let toastId = 0;
+
+export function toast(title: string, kind: ToastKind = "info", detail?: string) {
+  const id = ++toastId;
+  toasts.update((ts) => [...ts.slice(-3), { id, kind, title, detail }]);
+  setTimeout(() => dismissToast(id), kind === "error" ? 8000 : 3500);
+}
+
+export function dismissToast(id: number) {
+  toasts.update((ts) => ts.filter((t) => t.id !== id));
+}
+
+// ---------------------------------------------------------------- cross-page links
+
+/** A request from another page to open something: the receiving page takes it once. */
+export interface Intent {
+  n: number;
+  query?: { sql: string; run: boolean };
+  trace?: string;
+  logs?: { table: string; where: string };
+}
+
+export const intent = signal<Intent>({ n: 0 });
+
+let intentN = 0;
+export function openInQuery(sql: string, run = true) {
+  intent.set({ n: ++intentN, query: { sql, run } });
+  page.set("query");
+}
+export function openTrace(traceId: string) {
+  intent.set({ n: ++intentN, trace: traceId });
+  page.set("traces");
+}
+export function openLogs(table: string, where: string) {
+  intent.set({ n: ++intentN, logs: { table, where } });
+  page.set("logs");
+}
+
+const taken = new Set<number>();
+/** The intent for a page, once: a page calls it as it opens. */
+export function takeIntent<K extends keyof Intent>(key: K): Intent[K] | undefined {
+  const i = intent();
+  if (!i.n || taken.has(i.n) || i[key] === undefined) return undefined;
+  taken.add(i.n);
+  return i[key];
+}

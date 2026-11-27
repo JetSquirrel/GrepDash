@@ -1,13 +1,18 @@
-import { signal, Text, View } from "nsh";
-import { Input, Select } from "nsh/base";
-import { LogView, type LogEntry, type LogLevel } from "nsh-o11y";
-import { connection } from "../config";
-import { describe, quoteIdent, sql, tables, timestampScale, toMillis, type ColumnInfo, type ColumnSchema } from "../greptime";
-import { Btn, ErrorBox, Panel, RANGES, RangePicker } from "../ui";
+import { Clipboard, cleanup, effect, signal, Text, untracked, View } from "nsh";
+import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { LogStore, LogView, type LogEntry, type LogLevel } from "nsh-o11y";
+import { describe, errorMessage, escapeLiteral, quoteIdent, sql, tables, timestampScale, toMillis, type ColumnInfo, type ColumnSchema } from "../lib/greptime";
+import { formatDateTime } from "../lib/results";
+import { TRACES_TABLE } from "../lib/traces";
+import { openInQuery, openTrace, takeIntent, toast } from "../state/app";
+import { connection, dbVersion } from "../state/connection";
+import { Icon } from "../ui/icons";
+import { Badge, Button, Card, Dropdown, EmptyState, ErrorBox, KeyValue, SectionTitle, Spinner, TextField } from "../ui/kit";
+import { rangeSeconds, TimeRangePicker } from "../ui/TimeRange";
 
 const LEVEL_COLUMNS = ["level", "severity", "severity_text", "log_level", "loglevel", "lvl"];
 const MESSAGE_COLUMNS = ["message", "msg", "body", "log", "line", "content", "text"];
-const SERVICE_COLUMNS = ["service", "service_name", "app", "application", "source", "host"];
+const SERVICE_COLUMNS = ["service", "service_name", "app", "application", "source"];
 const TRACE_COLUMNS = ["trace_id", "traceid", "trace"];
 const SPAN_COLUMNS = ["span_id", "spanid"];
 
@@ -24,8 +29,8 @@ export interface LogMapping {
 
 /** Which columns of a table hold a log's time, level, message and links, by their names and types. */
 export function guessMapping(cols: ColumnInfo[]): LogMapping | null {
-  const time = cols.find((c) => c.semantic.toUpperCase() === "TIMESTAMP") ?? cols.find((c) => /^Timestamp/.test(c.type));
-  const strings = cols.filter((c) => c.type === "String");
+  const time = cols.find((c) => c.semantic.toUpperCase() === "TIMESTAMP") ?? cols.find((c) => /^Timestamp/i.test(c.type));
+  const strings = cols.filter((c) => /^string$/i.test(c.type));
   const message = find(cols, MESSAGE_COLUMNS) ?? strings.find((c) => c.semantic.toUpperCase() !== "TAG") ?? strings[0];
   if (!time || !message) return null;
   return {
@@ -95,19 +100,35 @@ export function toEntries(columns: ColumnSchema[], rows: unknown[][], m: LogMapp
   return out;
 }
 
-// Kept across tab changes.
+/** The SELECT the page runs: the table's lines in the range, newest first, matching the search and filter. */
+export function logsSql(o: { table: string; m: LogMapping; seconds: number; search: string; where: string; limit: number; after?: number }) {
+  const cond = [`${quoteIdent(o.m.time)} >= now() - INTERVAL '${Math.round(o.seconds)} seconds'`];
+  if (o.after != null) cond.push(`${quoteIdent(o.m.time)} > to_timestamp_millis(${Math.floor(o.after)})`);
+  if (o.search.trim()) cond.push(`${quoteIdent(o.m.message)} ILIKE '%${escapeLiteral(o.search.trim()).replace(/[%_]/g, "\\$&")}%'`);
+  if (o.where.trim()) cond.push(`(${o.where.trim()})`);
+  return `SELECT * FROM ${quoteIdent(o.table)} WHERE ${cond.join(" AND ")} ORDER BY ${quoteIdent(o.m.time)} DESC LIMIT ${o.limit}`;
+}
+
+// Kept across page changes.
 const table = signal<string | null>(null);
 const range = signal("1h");
+const search = signal("");
 const where = signal("");
-const limit = signal("1000");
+const limit = signal("2000");
 
 export function LogsPage() {
   const tableNames = signal<string[]>([]);
-  const entries = signal<LogEntry[]>([]);
+  const hasTraces = signal(false);
+  const store = new LogStore({ maxEntries: 100_000 });
+  const count = signal(0);
   const mapping = signal<LogMapping | null>(null);
   const error = signal<string | null>(null);
   const loading = signal(false);
+  const live = signal(false);
   const selected = signal<LogEntry | null>(null);
+  const lastSql = signal("");
+  let newest = 0;
+  let liveTimer: number | undefined;
 
   const load = async () => {
     const t = table();
@@ -119,126 +140,164 @@ export function LogsPage() {
       const m = guessMapping(await describe(c, c.database, t));
       mapping.set(m);
       if (!m) throw new Error(`${t} has no timestamp and text columns to read as logs`);
-      const seconds = RANGES.find((r) => r.id === range())!.seconds;
-      const n = Math.min(Math.max(parseInt(limit(), 10) || 1000, 1), 100_000);
-      const filter = where().trim();
-      const q =
-        `SELECT * FROM ${quoteIdent(t)} WHERE ${quoteIdent(m.time)} >= now() - INTERVAL '${seconds} seconds'` +
-        `${filter ? ` AND (${filter})` : ""} ORDER BY ${quoteIdent(m.time)} DESC LIMIT ${n}`;
+      const q = logsSql({ table: t, m, seconds: rangeSeconds(range()), search: search(), where: where(), limit: Math.min(Math.max(parseInt(limit(), 10) || 2000, 1), 100_000) });
+      lastSql.set(q);
       const r = await sql(c, q);
       const out = r.outputs[0];
-      entries.set(out && out.kind === "records" ? toEntries(out.columns, out.rows, m) : []);
+      const entries = out && out.kind === "records" ? toEntries(out.columns, out.rows, m) : [];
+      store.setEntries(entries.slice().reverse());
+      newest = entries.length ? entries[0].time : Date.now() - rangeSeconds(range()) * 1000;
+      count.set(entries.length);
     } catch (e) {
-      error.set(e instanceof Error ? e.message : String(e));
-      entries.set([]);
+      error.set(errorMessage(e));
+      store.clear();
+      count.set(0);
     } finally {
       loading.set(false);
     }
   };
 
-  tables(connection(), connection().database)
-    .then((ts) => {
-      const names = ts.filter((t) => t.engine !== "metric" && t.type !== "VIEW").map((t) => t.name);
-      tableNames.set(names);
-      if (!table() || !names.includes(table()!)) table.set(names.find((n) => /log/i.test(n)) ?? names[0] ?? null);
-      void load();
-    })
-    .catch((e) => error.set(e instanceof Error ? e.message : String(e)));
+  /** Live tail: the lines newer than the newest shown, every 3 seconds. */
+  const tail = async () => {
+    const t = table();
+    const m = mapping();
+    if (!t || !m || loading()) return;
+    try {
+      const q = logsSql({ table: t, m, seconds: rangeSeconds(range()), search: search(), where: where(), limit: 5000, after: newest });
+      const r = await sql(connection(), q);
+      const out = r.outputs[0];
+      const entries = out && out.kind === "records" ? toEntries(out.columns, out.rows, m) : [];
+      if (entries.length) {
+        newest = entries[0].time;
+        store.append(entries.slice().reverse());
+        count.update((n) => n + entries.length);
+      }
+    } catch (e) {
+      live.set(false);
+      toast("Live tail stopped", "error", errorMessage(e));
+    }
+  };
+  effect(() => {
+    const on = live();
+    if (liveTimer !== undefined) clearInterval(liveTimer);
+    liveTimer = on ? setInterval(() => void tail(), 3000) : undefined;
+  });
+  cleanup(() => liveTimer !== undefined && clearInterval(liveTimer));
+
+  effect(() => {
+    dbVersion();
+    const c = connection();
+    untracked(() => {
+      const fromIntent = takeIntent("logs");
+      if (fromIntent) {
+        table.set(fromIntent.table);
+        where.set(fromIntent.where);
+      }
+      tables(c, c.database)
+        .then((ts) => {
+          hasTraces.set(ts.some((t) => t.name === TRACES_TABLE));
+          const names = ts.filter((t) => t.engine !== "metric" && t.type === "BASE TABLE" && !t.name.startsWith("opentelemetry_traces")).map((t) => t.name);
+          tableNames.set(names);
+          if (!table() || !names.includes(table()!)) table.set(names.find((n) => /log/i.test(n)) ?? names[0] ?? null);
+          void load();
+        })
+        .catch((e) => error.set(errorMessage(e)));
+    });
+  });
+
+  const details = () => {
+    const e = selected()!;
+    return (
+      <View class="bg-background" style={{ flex: 1, padding: 14, gap: 10 }} testID="log-details">
+        <View class="flex-row items-center" style={{ gap: 8 }}>
+          <Badge label={e.level.toUpperCase()} tone={e.level === "error" || e.level === "fatal" ? "danger" : e.level === "warn" ? "warning" : "neutral"} />
+          <Text class="text-xs text-muted-foreground" style={{ flex: 1 }}>
+            {formatDateTime(e.time)}
+          </Text>
+          <Button icon="copy" size="sm" variant="ghost" hint="Copy as JSON" onPress={() => void Clipboard.writeText(JSON.stringify(e, null, 2)).then(() => toast("Copied line as JSON", "success"))} />
+          <Button icon="x" size="sm" variant="ghost" hint="Close" onPress={() => selected.set(null)} testID="log-details-close" />
+        </View>
+        <Card padded={false} class="bg-muted/50">
+          <Text class="font-mono text-xs text-foreground" style={{ padding: 10, userSelect: "text" }}>
+            {e.message}
+          </Text>
+        </Card>
+        {e.traceId && hasTraces() ? <Button label="View trace" icon="traces" variant="outline" onPress={() => openTrace(e.traceId!)} testID="view-trace" /> : null}
+        <SectionTitle title="Fields" />
+        <View style={{ gap: 0 }}>
+          {e.service ? <KeyValue label={mapping()?.service ?? "service"} value={e.service} mono /> : null}
+          {e.traceId ? <KeyValue label={mapping()?.traceId ?? "trace_id"} value={e.traceId} mono /> : null}
+          <Each of={Object.entries(e.attributes ?? {})}>{(kv) => <KeyValue label={kv()[0]} value={String(kv()[1])} mono />}</Each>
+        </View>
+      </View>
+    );
+  };
 
   return (
-    <View style={{ flex: 1, gap: 12 }}>
-      <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
-        <View style={{ width: 220 }}>
-          <Select
-            testID="log-table"
-            accessibilityLabel="Log table"
-            placeholder="Table"
-            searchable
-            items={tableNames().map((n) => ({ value: n, title: n }))}
-            value={table()}
-            onChange={(e) => {
-              table.set(e.value);
-              void load();
-            }}
-          />
-        </View>
-        <View style={{ flex: 1, minWidth: 220 }}>
-          <Input
-            testID="log-where"
-            accessibilityLabel="SQL filter"
-            placeholder={`SQL filter, e.g. "level" = 'error' or matches_term("message", 'timeout')`}
-            value={where()}
-            onChange={(e) => where.set(e.value)}
-            onSubmit={() => void load()}
-            autoCapitalize="none"
-            autoCorrect={false}
-            class="rounded-md border border-input bg-background px-2 py-1.5 font-mono text-sm text-foreground"
-          />
-        </View>
-        <View style={{ width: 80 }}>
-          <Input
-            testID="log-limit"
-            accessibilityLabel="Limit"
-            keyboardType="number-pad"
-            value={limit()}
-            onChange={(e) => limit.set(e.value.replace(/\D/g, ""))}
-            onSubmit={() => void load()}
-            class="rounded-md border border-input bg-background px-2 py-1.5 text-sm text-foreground"
-          />
-        </View>
-        <RangePicker
+    <View style={{ flex: 1, padding: 16, gap: 12 }}>
+      <View class="flex-row items-center" style={{ gap: 8 }}>
+        <Dropdown
+          value={table()}
+          items={tableNames().map((n) => ({ value: n, title: n }))}
+          onChange={(v) => {
+            table.set(v);
+            void load();
+          }}
+          placeholder="Log table"
+          width={220}
+          searchable
+          testID="log-table"
+        />
+        <TextField value={search()} onChange={(v) => search.set(v)} onSubmit={() => void load()} placeholder="Search messages…" icon="search" testID="log-search-text" />
+        <TimeRangePicker
           value={range()}
           onChange={(id) => {
             range.set(id);
             void load();
           }}
         />
-        <Btn label={loading() ? "Loading…" : "Search"} primary onPress={() => void load()} disabled={loading()} testID="log-search" />
+        <Button label={live() ? "Live" : "Live tail"} icon={live() ? "pause" : "live"} variant={live() ? "primary" : "outline"} onPress={() => live.update((v) => !v)} testID="live" hint="Stream new lines every 3 seconds" />
+        <Button label="Search" icon="search" variant="primary" onPress={() => void load()} busy={loading()} testID="log-search" />
       </View>
-      {error() ? <ErrorBox message={error()!} /> : null}
+      <View class="flex-row items-center" style={{ gap: 8 }}>
+        <View class="flex-row items-center rounded-md border border-input bg-background" style={{ flex: 1, height: 32, paddingLeft: 10, gap: 8 }}>
+          <Text class="font-mono text-xs font-semibold text-primary">WHERE</Text>
+          <TextField value={where()} onChange={(v) => where.set(v)} onSubmit={() => void load()} placeholder={`"level" = 'error' AND "service" = 'payments'`} mono bare testID="log-where" />
+        </View>
+        <Text class="text-xs text-muted-foreground">Limit</Text>
+        <TextField value={limit()} onChange={(v) => limit.set(v)} onSubmit={() => void load()} width={80} numeric testID="log-limit" />
+        <Button icon="query" variant="ghost" hint="Open this query in SQL Query" onPress={() => lastSql() && openInQuery(lastSql(), true)} testID="logs-open-query" />
+      </View>
+      {error() ? <ErrorBox message={error()!} onDismiss={() => error.set(null)} /> : null}
       {mapping() ? (
-        <Text class="text-xs text-muted-foreground" testID="log-mapping">
-          {`${entries().length.toLocaleString()} ${entries().length === 1 ? "line" : "lines"} · time ${mapping()!.time} · message ${mapping()!.message}` +
-            (mapping()!.level ? ` · level ${mapping()!.level}` : "") +
-            (mapping()!.service ? ` · service ${mapping()!.service}` : "")}
-        </Text>
+        <View class="flex-row flex-wrap items-center" style={{ gap: 6 }} testID="log-mapping">
+          {loading() ? <Spinner size={12} /> : <Icon name="logs" size={13} />}
+          <Text class="text-xs text-muted-foreground">{`${count().toLocaleString()} ${count() === 1 ? "line" : "lines"}`}</Text>
+          <Text class="text-xs text-muted-foreground">·</Text>
+          <Badge label={`time: ${mapping()!.time}`} mono />
+          <Badge label={`message: ${mapping()!.message}`} mono />
+          {mapping()!.level ? <Badge label={`level: ${mapping()!.level}`} mono /> : null}
+          {mapping()!.service ? <Badge label={`service: ${mapping()!.service}`} mono /> : null}
+          {mapping()!.traceId ? <Badge label={`trace: ${mapping()!.traceId}`} mono /> : null}
+          {live() ? <Badge label="● live" tone="success" /> : null}
+        </View>
       ) : null}
-      <View style={{ flex: 1, flexDirection: "row", gap: 12 }}>
-        <Panel>
-          <LogView testID="logs" title={table() ?? "Logs"} data={entries()} onSelect={(e) => selected.set(e)} style={{ flex: 1 }} />
-        </Panel>
-        {selected() ? (
-          <View class="rounded-xl border border-border bg-card px-4 py-3" style={{ width: 320, gap: 4 }} testID="log-details">
-            <View class="flex-row items-center">
-              <Text class="text-sm font-medium text-foreground" style={{ flex: 1 }}>
-                Line
-              </Text>
-              <Btn label="✕" onPress={() => selected.set(null)} testID="log-details-close" />
-            </View>
-            <Text class="font-mono text-xs text-foreground" style={{ userSelect: "text" }}>
-              {selected()!.message}
-            </Text>
-            <Each of={[
-              ["time", new Date(selected()!.time).toISOString()],
-              ["level", selected()!.level],
-              ...(selected()!.service ? [["service", selected()!.service!]] : []),
-              ...(selected()!.traceId ? [["trace_id", selected()!.traceId!]] : []),
-              ...Object.entries(selected()!.attributes ?? {}).map(([k, v]) => [k, String(v)]),
-            ]}>
-              {(kv) => (
-                <View style={{ flexDirection: "row", gap: 8 }}>
-                  <Text class="font-mono text-xs text-muted-foreground" style={{ width: 100, numberOfLines: 1 }}>
-                    {kv()[0]}
-                  </Text>
-                  <Text class="font-mono text-xs text-foreground" style={{ flex: 1, userSelect: "text" }}>
-                    {kv()[1]}
-                  </Text>
-                </View>
-              )}
-            </Each>
-          </View>
-        ) : null}
-      </View>
+      <Card style={{ flex: 1 }} padded={false}>
+        {!tableNames().length && !loading() ? (
+          <EmptyState icon="logs" title="No log tables" hint="Write logs through Ingest (with a pipeline), OTLP, or any table with a timestamp and a text column." testID="logs-empty" />
+        ) : (
+          <ResizablePanelGroup axis="horizontal" style={{ flex: 1 }} handleClass="bg-border w-px hover:bg-primary">
+            <ResizablePanel minSize={400}>
+              <View style={{ flex: 1, padding: 12 }}>
+                <LogView testID="logs" title={table() ?? "Logs"} data={store} onSelect={(e) => selected.set(e)} onTraceClick={(id) => hasTraces() && openTrace(id)} style={{ flex: 1 }} />
+              </View>
+            </ResizablePanel>
+            <ResizablePanel size={360} minSize={260} fixed visible={!!selected()}>
+              {selected() ? details() : <View />}
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        )}
+      </Card>
     </View>
   );
 }
