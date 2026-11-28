@@ -9,6 +9,7 @@ import { connection, dbVersion } from "../state/connection";
 import { Icon } from "../ui/icons";
 import { Badge, Button, Card, Dropdown, EmptyState, ErrorBox, KeyValue, Loading, SectionTitle, Segmented, TextField } from "../ui/kit";
 import { rangeSeconds, TimeRangePicker } from "../ui/TimeRange";
+import { compactWorkspace, WorkspaceSplit } from "../ui/layout";
 
 // Kept across page changes.
 const service = signal<string | null>(null);
@@ -33,6 +34,8 @@ export function TracesPage() {
   const mode = signal<"waterfall" | "map">("waterfall");
   const mapTraces = signal<Span[][]>([]);
   const searched = signal(false);
+  const showDetail = signal(false);
+  const showFilters = signal(false);
 
   const search = async () => {
     searching.set(true);
@@ -80,6 +83,7 @@ export function TracesPage() {
   };
 
   const showMap = async () => {
+    showDetail.set(true);
     mode.set("map");
     try {
       mapTraces.set(await recentSpans(connection(), rangeSeconds(range()), 20_000));
@@ -101,6 +105,7 @@ export function TracesPage() {
           const id = takeIntent("trace");
           if (id) {
             traceIdInput.set(id);
+            showDetail.set(true);
             void open(id);
           }
           void search();
@@ -182,33 +187,41 @@ export function TracesPage() {
   };
 
   const content = () => (
-    <View style={{ flex: 1, padding: 16, gap: 12 }}>
+    <View style={{ flex: 1, padding: compactWorkspace() ? 10 : 16, gap: 8 }}>
+      {compactWorkspace() && showDetail() ? (
+        <View style={{ alignSelf: "flex-start" }}><Button label="Trace results" icon="chevronLeft" variant="ghost" onPress={() => showDetail.set(false)} testID="trace-back" /></View>
+      ) : (
+      <View style={{ gap: 8 }}>
       <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
-        <Dropdown value={service()} items={services().map((s) => ({ value: s, title: s }))} onChange={(v) => service.set(v)} placeholder="All services" width={180} cleanable testID="trace-service" />
-        <Dropdown value={operation()} items={operations().map((s) => ({ value: s, title: s }))} onChange={(v) => operation.set(v)} placeholder={service() ? "All operations" : "Pick a service"} width={210} cleanable testID="trace-operation" />
-        <TextField value={minMs()} onChange={(v) => minMs.set(v)} placeholder="min ms" width={90} numeric testID="trace-min" onSubmit={() => void search()} />
+        <Dropdown value={service()} items={services().map((s) => ({ value: s, title: s }))} onChange={(v) => service.set(v)} placeholder="All services" width={compactWorkspace() ? 146 : 180} cleanable testID="trace-service" />
+        {!compactWorkspace() || showFilters() ? <Dropdown value={operation()} items={operations().map((s) => ({ value: s, title: s }))} onChange={(v) => operation.set(v)} placeholder={service() ? "All operations" : "Pick a service"} width={compactWorkspace() ? 168 : 210} cleanable testID="trace-operation" /> : null}
+        {!compactWorkspace() || showFilters() ? <TextField value={minMs()} onChange={(v) => minMs.set(v)} placeholder="min ms" width={90} numeric testID="trace-min" onSubmit={() => void search()} /> : null}
         <Segmented value={status()} options={[{ value: "all", label: "All" }, { value: "error", label: "Errors" }]} onChange={(v) => status.set(v)} testID="trace-status" />
         <View style={{ flex: 1 }} />
         <TimeRangePicker value={range()} onChange={(id) => range.set(id)} />
         <Button label="Search" icon="search" variant="primary" busy={searching()} onPress={() => void search()} testID="trace-search" />
+        {compactWorkspace() ? <Button icon="filter" variant="outline" active={showFilters()} hint="Trace filters" onPress={() => showFilters.update((open) => !open)} testID="trace-filters" /> : null}
       </View>
-      <View class="flex-row items-center" style={{ gap: 8 }}>
+      <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
+        {!compactWorkspace() || showFilters() ? <>
         <View class="flex-row items-center rounded-md border border-input bg-background" style={{ flex: 1, height: 32, paddingLeft: 10, gap: 8 }}>
           <Text class="font-mono text-xs font-semibold text-primary">WHERE</Text>
           <TextField value={where()} onChange={(v) => where.set(v)} placeholder={`"span_attributes.http.route" = '/api/cart'`} mono bare testID="trace-where" onSubmit={() => void search()} />
         </View>
-        <TextField value={traceIdInput()} onChange={(v) => traceIdInput.set(v)} onSubmit={() => traceIdInput().trim() && void open(traceIdInput().trim())} placeholder="Go to trace ID…" icon="link" mono width={260} testID="trace-id" />
+        <TextField value={traceIdInput()} onChange={(v) => traceIdInput.set(v)} onSubmit={() => { if (traceIdInput().trim()) { showDetail.set(true); void open(traceIdInput().trim()); } }} placeholder="Go to trace ID…" icon="link" mono width={compactWorkspace() ? 160 : 260} testID="trace-id" />
+        </> : null}
         <Button label="Service map" icon="map" variant={mode() === "map" ? "secondary" : "ghost"} active={mode() === "map"} onPress={() => void showMap()} testID="trace-map" />
         <Button
           icon="query"
           variant="ghost"
-          hint="Open the search in SQL Query"
+          hint="Open search in Tables SQL"
+          testID="traces-open-query"
           onPress={() => openInQuery(traceSearchSql({ service: service(), operation: operation(), minDurationMs: minMs() ? Number(minMs()) : null, errorsOnly: status() === "error", where: where(), sinceSeconds: rangeSeconds(range()), limit: 100 }))}
         />
       </View>
+      </View>)}
       {error() ? <ErrorBox message={error()!} onDismiss={() => error.set(null)} /> : null}
-      <ResizablePanelGroup axis="horizontal" style={{ flex: 1 }} handleClass="w-3 bg-transparent">
-        <ResizablePanel size={520} minSize={340}>
+      <WorkspaceSplit size={410} minSide={300} minMain={390} compactSide={!showDetail()} compactMain={showDetail()} side={
           <Card style={{ flex: 1 }} padded={false}>
             <View class="flex-row items-center border-b border-border" style={{ height: 38, paddingHorizontal: 12, gap: 8 }}>
               <Text class="text-sm font-medium text-foreground" style={{ flex: 1 }} testID="trace-count">
@@ -238,15 +251,14 @@ export function TracesPage() {
                 fontSize={12}
                 onRowPress={(e) => {
                   const r = results()[e.row];
-                  if (r) void open(r.traceId);
+                  if (r) { showDetail.set(true); void open(r.traceId); }
                 }}
                 classes={{ header: "bg-muted" }}
                 style={{ flex: 1 }}
               />
             )}
           </Card>
-        </ResizablePanel>
-        <ResizablePanel minSize={420}>
+        } main={
           <Card style={{ flex: 1 }} padded={false}>
             {mode() === "map" ? (
               <View style={{ flex: 1, padding: 12, gap: 8 }}>
@@ -294,8 +306,7 @@ export function TracesPage() {
               </ResizablePanelGroup>
             )}
           </Card>
-        </ResizablePanel>
-      </ResizablePanelGroup>
+      } />
     </View>
   );
 

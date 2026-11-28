@@ -6,6 +6,7 @@ import { activeId, addProfile, DEFAULT_CONNECTION, profiles, removeProfile, save
 import { confirmDanger } from "../ui/confirm";
 import { Icon } from "../ui/icons";
 import { Badge, Button, Card, ErrorBox, Segmented, SectionTitle, TextField } from "../ui/kit";
+import { compactWorkspace } from "../ui/layout";
 
 export function SettingsPage() {
   const editing = signal<string>(activeId());
@@ -50,12 +51,12 @@ export function SettingsPage() {
   };
 
   return (
-    <Scroll style={{ flex: 1 }} contentStyle={{ padding: 20, alignItems: "center" }}>
+    <Scroll style={{ flex: 1 }} contentStyle={{ padding: compactWorkspace() ? 10 : 20, alignItems: "center" }}>
       <View style={{ width: "100%", maxWidth: 920, gap: 16 }}>
         <Card style={{ gap: 14 }}>
           <SectionTitle title="Connections" right={<Button label="Add" icon="plus" size="sm" variant="outline" onPress={() => editing.set(addProfile().id)} testID="conn-add" />} />
-          <View style={{ flexDirection: "row", gap: 16 }}>
-            <View style={{ width: 230, gap: 4 }}>
+          <View style={{ flexDirection: compactWorkspace() ? "column" : "row", gap: 16 }}>
+            <View style={{ width: compactWorkspace() ? undefined : 230, gap: 4 }}>
               <Each of={profiles()} key={(p) => p.id}>
                 {(p) => (
                   <View
@@ -91,8 +92,8 @@ export function SettingsPage() {
                 <TextField label="Username" value={draft().conn.username} onChange={set("username")} placeholder="optional" testID="conn-user" />
                 <TextField label="Password" value={draft().conn.password} onChange={set("password")} placeholder="optional" masked testID="conn-pass" />
               </View>
-              <View class="flex-row items-end" style={{ gap: 12 }}>
-                <TextField label="Timezone" value={draft().conn.timezone} onChange={set("timezone")} placeholder="+08:00 or Asia/Shanghai" width={220} testID="conn-tz" />
+              <View style={{ flexDirection: compactWorkspace() ? "column" : "row", alignItems: compactWorkspace() ? "stretch" : "flex-end", gap: 10 }}>
+                <TextField label="Timezone" value={draft().conn.timezone} onChange={set("timezone")} placeholder="+08:00 or Asia/Shanghai" block={compactWorkspace()} width={compactWorkspace() ? undefined : 220} testID="conn-tz" />
                 <View class="flex-row items-center" style={{ gap: 8, height: 32 }}>
                   <Switch
                     testID="remember"
@@ -115,7 +116,7 @@ export function SettingsPage() {
                   <ErrorBox message={testResult()!.text} />
                 )
               ) : null}
-              <View class="flex-row items-center" style={{ gap: 8 }}>
+              <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
                 {profiles().length > 1 ? <Button label="Remove" icon="trash" variant="ghost" onPress={() => void remove()} testID="conn-remove" /> : null}
                 <View style={{ flex: 1 }} />
                 <Button label="Test connection" icon="link" variant="outline" busy={testing()} onPress={() => void test()} testID="conn-test" />
@@ -135,7 +136,7 @@ export function SettingsPage() {
             </View>
           </View>
         </Card>
-        <View style={{ flexDirection: "row", gap: 16 }}>
+        <View style={{ flexDirection: compactWorkspace() ? "column" : "row", gap: 16 }}>
           <Card style={{ flex: 1, gap: 12 }}>
             <SectionTitle title="Appearance" />
             <Segmented<Theme>

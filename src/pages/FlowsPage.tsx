@@ -1,4 +1,4 @@
-import { effect, List, signal, Text, untracked, View } from "nsh";
+import { effect, List, Scroll, signal, Text, untracked, View } from "nsh";
 import { errorMessage, listFlows, quoteIdent, sql, type FlowInfo } from "../lib/greptime";
 import { formatAgo, formatDateTime } from "../lib/results";
 import { openInQuery, toast } from "../state/app";
@@ -6,6 +6,7 @@ import { connection, dbVersion } from "../state/connection";
 import { confirmDanger } from "../ui/confirm";
 import { Icon } from "../ui/icons";
 import { Badge, Button, Card, EmptyState, ErrorBox, KeyValue, Loading, SectionTitle } from "../ui/kit";
+import { compactWorkspace } from "../ui/layout";
 
 export const FLOW_TEMPLATE = `-- A flow keeps a sink table up to date from its source as data arrives.
 -- Docs: https://docs.greptime.com/user-guide/flow-computation/overview
@@ -77,7 +78,7 @@ export function FlowsPage() {
   };
 
   return (
-    <View style={{ flex: 1, padding: 16, gap: 12 }}>
+    <View style={{ flex: 1, padding: compactWorkspace() ? 10 : 16, gap: 10 }}>
       <View class="flex-row items-center" style={{ gap: 8 }}>
         <View style={{ flex: 1 }} />
         <Button icon="refresh" variant="ghost" hint="Reload" onPress={() => void load()} testID="flows-reload" />
@@ -95,8 +96,8 @@ export function FlowsPage() {
           testID="flows-empty"
         />
       ) : (
-        <View style={{ flex: 1, flexDirection: "row", gap: 12, minHeight: 0 }}>
-          <Card style={{ width: 320 }} padded={false}>
+        <View style={{ flex: 1, flexDirection: compactWorkspace() ? "column" : "row", gap: 10, minHeight: 0 }}>
+          <Card style={{ width: compactWorkspace() ? undefined : 300, height: compactWorkspace() ? 128 : undefined }} padded={false}>
             <List each={flows()} keyExtractor={(f) => f.name} style={{ flex: 1 }} testID="flow-list">
               {(f) => (
                 <View
@@ -124,9 +125,10 @@ export function FlowsPage() {
             </List>
           </Card>
           {flow() ? (
-            <Card style={{ flex: 1, gap: 10 }} testID="flow-detail">
-              <View class="flex-row items-center" style={{ gap: 8 }}>
-                <Text class="font-mono text-base font-semibold text-foreground" style={{ flex: 1 }} testID="flow-title">
+            <Card style={{ flex: 1 }} padded={false} testID="flow-detail">
+              <Scroll style={{ flex: 1 }} contentStyle={{ gap: 10, padding: 12 }}>
+              <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
+                <Text class="font-mono text-base font-semibold text-foreground" style={{ flex: 1, minWidth: compactWorkspace() ? "100%" : 100, numberOfLines: 1 }} testID="flow-title">
                   {flow()!.name}
                 </Text>
                 <Button label="Flush" icon="refresh" variant="ghost" onPress={() => void flush()} hint="ADMIN FLUSH_FLOW: compute what is pending now" />
@@ -142,11 +144,12 @@ export function FlowsPage() {
                 {flow()!.lastRun ? <KeyValue label="Last run" value={formatDateTime(flow()!.lastRun!)} /> : null}
               </View>
               <SectionTitle title="Definition" right={<Badge label="SQL" mono />} />
-              <View class="rounded-md border border-border bg-muted/40" style={{ flex: 1, padding: 12 }}>
+              <View class="rounded-md border border-border bg-muted/40" style={{ padding: 12 }}>
                 <Text class="font-mono text-xs text-foreground" style={{ userSelect: "text" }} testID="flow-sql">
                   {flow()!.definition}
                 </Text>
               </View>
+              </Scroll>
             </Card>
           ) : null}
         </View>

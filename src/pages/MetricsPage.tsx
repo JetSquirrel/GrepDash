@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, keymap, List, signal, Text, untracked, View } from "nsh";
 import { PopMenu } from "../ui/PopMenu";
-import { DataTable, ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { DataTable } from "nsh/base";
+import { compactWorkspace, WorkspaceSplit } from "../ui/layout";
 import { TimeSeriesChart, createChartSync } from "nsh-o11y";
 import { errorMessage, metricNames, promLabels, promLabelValues, promRange, type PromSeries } from "../lib/greptime";
 import { chartFromMatrix, formatNumber, seriesLabel, seriesStats } from "../lib/results";
@@ -165,91 +166,90 @@ export function MetricsPage() {
     </View>
   );
 
-  return (
-    <ResizablePanelGroup axis="horizontal" style={{ flex: 1 }} handleClass="bg-border w-px hover:bg-primary">
-      <ResizablePanel size={280} minSize={200} maxSize={520} fixed>
-        {explorer()}
-      </ResizablePanel>
-      <ResizablePanel minSize={480}>
-        <View style={{ flex: 1, padding: 16, gap: 12 }}>
-          <View class="flex-row items-center" style={{ gap: 8 }}>
-            <View class="flex-row items-center rounded-md border border-input bg-background" style={{ flex: 1, height: 36, paddingLeft: 10, gap: 8 }}>
-              <Text class="font-mono text-xs font-semibold text-primary">PromQL</Text>
-              <TextField
-                value={query()}
-                onChange={(v) => query.set(v)}
-                onSubmit={() => void run()}
-                placeholder='rate(http_requests_total[1m])   or   host_stats{__field__="cpu", host="web-1"}'
-                mono
-                bare
-                testID="promql"
-              />
-            </View>
-            <Button label="Run" icon="play" variant="primary" onPress={() => void run()} busy={running()} testID="run-promql" hint="Run (Ctrl+Enter)" />
-          </View>
-          <View class="flex-row flex-wrap items-center" style={{ gap: 6 }}>
-            <TimeRangePicker
-              value={range()}
-              onChange={(id) => {
-                range.set(id);
-                void run();
-              }}
-            />
-            <RefreshPicker value={refresh()} onChange={(id) => refresh.set(id)} />
-            <TextField value={customStep()} onChange={(v) => customStep.set(v)} placeholder={`step ${stepFor(rangeSeconds(range()))}s`} width={92} numeric testID="step" onSubmit={() => void run()} />
-            {labels().length ? <View class="bg-border" style={{ width: 1, height: 20, marginHorizontal: 4 }} /> : null}
-            <Each of={labels()}>
-              {(label) => (
-                <LabelChip label={label()} metric={selector()?.metric ?? ""} range={range()} onPick={(v) => addMatcher(label(), v)} />
-              )}
-            </Each>
-          </View>
-          {error() ? <ErrorBox message={error()!} onDismiss={() => error.set(null)} /> : null}
-          <Card style={{ flex: 1 }} padded={false}>
-            {chart() && chart()!.series.length ? (
-              <View style={{ flex: 1, padding: 14, gap: 6 }}>
-                <View class="flex-row items-center" style={{ gap: 8 }}>
-                  <View style={{ flex: 1 }} />
-                  {running() ? <Spinner size={12} /> : null}
-                  <Text class="text-xs text-muted-foreground" testID="series-count">
-                    {`${result()!.series.length} series · step ${result()!.step}s${result()!.series.length > chart()!.series.length ? ` · first ${chart()!.series.length} drawn` : ""}`}
-                  </Text>
-                  <Button icon="refresh" variant="ghost" size="sm" hint="Reset zoom" onPress={() => sync.reset()} />
-                </View>
-                <TimeSeriesChart testID="promql-chart" data={chart()!.data} series={chart()!.series} sync={sync} style={{ flex: 1 }} />
-              </View>
-            ) : running() ? (
-              <Loading label="Querying…" />
-            ) : result() ? (
-              <EmptyState icon="metrics" title="No data in this range" hint="Try a longer time range, or check the metric's labels." />
-            ) : (
-              <EmptyState icon="metrics" title="Pick a metric or write PromQL" hint='Multi-field tables take {__field__="name"}.' testID="metrics-empty" />
-            )}
-          </Card>
-          {statsRows().length ? (
-            <Card style={{ height: Math.min(48 + statsRows().length * 28, 220) }} padded={false}>
-              <DataTable
-                testID="series-table"
-                accessibilityLabel="Series"
-                columns={[
-                  { key: "series", title: "Series", width: 240, grow: 1 },
-                  { key: "last", title: "Last", width: 96, align: "end" },
-                  { key: "min", title: "Min", width: 96, align: "end" },
-                  { key: "max", title: "Max", width: 96, align: "end" },
-                  { key: "mean", title: "Mean", width: 96, align: "end" },
-                ]}
-                data={statsRows()}
-                rowHeight={28}
-                fontSize={12}
-                fontFamily="monospace"
-                classes={{ header: "bg-muted" }}
-                style={{ flex: 1 }}
-              />
-            </Card>
-          ) : null}
+  const showMetrics = signal(false);
+  const main = () => (
+    <View style={{ flex: 1, padding: compactWorkspace() ? 10 : 16, gap: 10, minWidth: 0 }}>
+      <View class="flex-row items-center" style={{ gap: 8 }}>
+        {compactWorkspace() ? <Button icon="metrics" variant="outline" hint="Browse metrics" active={showMetrics()} onPress={() => showMetrics.update((open) => !open)} testID="metrics-browse" /> : null}
+        <View class="flex-row items-center rounded-md border border-input bg-background" style={{ flex: 1, minWidth: 0, height: 36, paddingLeft: 10, gap: 8 }}>
+          <Text class="font-mono text-xs font-semibold text-primary">PromQL</Text>
+          <TextField
+            value={query()}
+            onChange={(v) => query.set(v)}
+            onSubmit={() => void run()}
+            placeholder='rate(http_requests_total[1m])   or   host_stats{__field__="cpu", host="web-1"}'
+            mono
+            bare
+            testID="promql"
+          />
         </View>
-      </ResizablePanel>
-    </ResizablePanelGroup>
+        <Button label="Run" icon="play" variant="primary" onPress={() => void run()} busy={running()} testID="run-promql" hint="Run (Ctrl+Enter)" />
+      </View>
+      <View class="flex-row flex-wrap items-center" style={{ gap: 6 }}>
+        <TimeRangePicker
+          value={range()}
+          onChange={(id) => {
+            range.set(id);
+            void run();
+          }}
+        />
+        <RefreshPicker value={refresh()} onChange={(id) => refresh.set(id)} />
+        <TextField value={customStep()} onChange={(v) => customStep.set(v)} placeholder={`step ${stepFor(rangeSeconds(range()))}s`} width={92} numeric testID="step" onSubmit={() => void run()} />
+        {labels().length ? <View class="bg-border" style={{ width: 1, height: 20, marginHorizontal: 4 }} /> : null}
+        <Each of={labels()}>
+          {(label) => (
+            <LabelChip label={label()} metric={selector()?.metric ?? ""} range={range()} onPick={(v) => addMatcher(label(), v)} />
+          )}
+        </Each>
+      </View>
+      {error() ? <ErrorBox message={error()!} onDismiss={() => error.set(null)} /> : null}
+      <Card style={{ flex: 1 }} padded={false}>
+        {chart() && chart()!.series.length ? (
+          <View style={{ flex: 1, padding: 14, gap: 6 }}>
+            <View class="flex-row items-center" style={{ gap: 8 }}>
+              <View style={{ flex: 1 }} />
+              {running() ? <Spinner size={12} /> : null}
+              <Text class="text-xs text-muted-foreground" testID="series-count">
+                {`${result()!.series.length} series · step ${result()!.step}s${result()!.series.length > chart()!.series.length ? ` · first ${chart()!.series.length} drawn` : ""}`}
+              </Text>
+              <Button icon="refresh" variant="ghost" size="sm" hint="Reset zoom" onPress={() => sync.reset()} />
+            </View>
+            <TimeSeriesChart testID="promql-chart" data={chart()!.data} series={chart()!.series} sync={sync} style={{ flex: 1 }} />
+          </View>
+        ) : running() ? (
+          <Loading label="Querying…" />
+        ) : result() ? (
+          <EmptyState icon="metrics" title="No data in this range" hint="Try a longer time range, or check the metric's labels." />
+        ) : (
+          <EmptyState icon="metrics" title="Pick a metric or write PromQL" hint='Multi-field tables take {__field__="name"}.' testID="metrics-empty" />
+        )}
+      </Card>
+      {statsRows().length ? (
+        <Card style={{ height: Math.min(48 + statsRows().length * 28, compactWorkspace() ? 142 : 220) }} padded={false}>
+          <DataTable
+            testID="series-table"
+            accessibilityLabel="Series"
+            columns={[
+              { key: "series", title: "Series", width: 240, grow: 1 },
+              { key: "last", title: "Last", width: 96, align: "end" },
+              { key: "min", title: "Min", width: 96, align: "end" },
+              { key: "max", title: "Max", width: 96, align: "end" },
+              { key: "mean", title: "Mean", width: 96, align: "end" },
+            ]}
+            data={statsRows()}
+            rowHeight={28}
+            fontSize={12}
+            fontFamily="monospace"
+            classes={{ header: "bg-muted" }}
+            style={{ flex: 1 }}
+          />
+        </Card>
+      ) : null}
+    </View>
+  );
+
+  return (
+    <WorkspaceSplit side={explorer()} main={main()} size={260} minSide={190} maxSide={480} minMain={420} compactSide={showMetrics()} />
   );
 }
 

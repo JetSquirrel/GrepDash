@@ -1,11 +1,12 @@
 import { Text, View } from "nsh";
 import { dismissToast, toasts } from "../state/app";
 import { Icon } from "../ui/icons";
+import { phoneLayout } from "../ui/layout";
 
 /** The notices in the bottom right corner. */
 export function Toasts() {
   return (
-    <View style={{ position: "absolute", right: 16, bottom: 16, gap: 8, width: 360, pointerEvents: "box-none" }} testID="toasts">
+    <View style={{ position: "absolute", right: phoneLayout() ? 8 : 16, left: phoneLayout() ? 8 : undefined, bottom: phoneLayout() ? 60 : 16, gap: 8, width: phoneLayout() ? undefined : 360, pointerEvents: "box-none" }} testID="toasts">
       <Each of={toasts()} key={(t) => t.id}>
         {(t) => (
           <View

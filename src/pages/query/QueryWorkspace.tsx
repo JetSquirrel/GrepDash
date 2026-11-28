@@ -1,14 +1,15 @@
-import { computed, effect, keymap, List, signal, Text, untracked, View } from "nsh";
+import { cleanup, computed, effect, host, keymap, List, Scroll, signal, Text, untracked, View } from "nsh";
 import { Editor, ResizablePanel, ResizablePanelGroup, type EditorRef } from "nsh/base";
 import { TimeSeriesChart } from "nsh-o11y";
 import { errorMessage, quoteIdent, sql, type Records, type SqlOutput, type SqlResult } from "../../lib/greptime";
 import { chartFromRecords, formatAgo, formatDuration } from "../../lib/results";
-import { prefs, takeIntent } from "../../state/app";
+import { prefs, tablesView, takeIntent } from "../../state/app";
 import { connection } from "../../state/connection";
 import { activeTab, activeTabId, addHistory, clearHistory, closeTab, history, newTab, selectTab, setTabSql, tabs } from "../../state/queries";
 import { Icon } from "../../ui/icons";
-import { Badge, Button, EmptyState, ErrorBox, Kbd, Segmented, Spinner, TabBar } from "../../ui/kit";
+import { Button, EmptyState, ErrorBox, Segmented, Spinner, TabBar } from "../../ui/kit";
 import { ExportMenu, ResultTable } from "../../ui/ResultTable";
+import { compactWorkspace, WorkspaceSplit } from "../../ui/layout";
 import { SchemaExplorer } from "./SchemaExplorer";
 
 type View_ = "table" | "chart" | "plan";
@@ -25,60 +26,65 @@ function selectedText(text: string, sel: { anchor: { line: number; column: numbe
 
 const isPlan = (o: SqlOutput | null) => o?.kind === "records" && o.columns.some((c) => c.name === "plan") && o.columns.length <= 3;
 
-export function QueryPage() {
+export function QueryWorkspace() {
   const result = signal<SqlResult | null>(null);
-  const ranSql = signal("");
   const error = signal<string | null>(null);
   const running = signal(false);
   const which = signal(0);
   const view = signal<View_>("table");
   const side = signal<"schema" | "history">("schema");
+  const showSide = signal(false);
   let editor: EditorRef | undefined;
   let controller: AbortController | undefined;
 
-  const run = async (mode: "run" | "explain" | "analyze" = "run") => {
-    if (running()) return;
-    const all = activeTab().sql;
-    let text = all;
-    try {
-      const sels = editor ? await editor.selections() : [];
-      text = selectedText(all, sels[0]) || all;
-    } catch {
-      // The editor is gone (page change): run all of it.
-    }
-    text = text.trim().replace(/;\s*$/, "");
-    if (!text) return;
-    if (mode !== "run") text = `${mode === "analyze" ? "EXPLAIN ANALYZE" : "EXPLAIN"} ${text}`;
-    controller = new AbortController();
+  const run = async (mode: "run" | "explain" | "analyze" = "run", query?: string) => {
+    const all = query ?? activeTab().sql;
+    if (running() || !all.trim()) return;
+    const c = connection();
+    const request = new AbortController();
+    controller = request;
     running.set(true);
     error.set(null);
+    let text = all;
     const started = Date.now();
     try {
-      const r = await sql(connection(), text, { signal: controller.signal });
+      if (query === undefined && editor) {
+        const sels = await editor.selections().catch(() => []);
+        text = selectedText(all, sels[0]) || all;
+      }
+      text = text.trim().replace(/;\s*$/, "");
+      if (!text || request.signal.aborted) return;
+      if (mode !== "run") text = `${mode === "analyze" ? "EXPLAIN ANALYZE" : "EXPLAIN"} ${text}`;
+      const r = await sql(c, text, { signal: request.signal });
       result.set(r);
-      ranSql.set(text);
       which.set(Math.max(0, r.outputs.length - 1));
       const last = r.outputs[r.outputs.length - 1] ?? null;
       view.set(isPlan(last) ? "plan" : view() === "plan" ? "table" : view());
-      addHistory({ sql: text, at: started, ms: r.executionMs, ok: true, database: connection().database });
+      addHistory({ sql: text, at: started, ms: r.executionMs, ok: true, database: c.database });
     } catch (e) {
       const msg = errorMessage(e);
       error.set(msg);
-      if (msg !== "Cancelled") addHistory({ sql: text, at: started, ok: false, database: connection().database });
+      if (msg !== "Cancelled") addHistory({ sql: text, at: started, ok: false, database: c.database });
     } finally {
       running.set(false);
       controller = undefined;
     }
   };
+  cleanup(() => controller?.abort());
 
-  keymap.bind(
-    {
+  effect(() => {
+    if (tablesView() !== "sql") return;
+    // The editor binds Mod+Enter to insert a line below the cursor.
+    cleanup(keymap.bind({
       "mod+enter": () => void run(),
       "mod+shift+enter": () => void run("explain"),
       "mod+t": () => newTab(),
-    },
-    { when: "always" },
-  );
+    }, { when: "always", overFocused: true }));
+  });
+
+  host.on("sql.shortcut", (mode) => {
+    if (tablesView() === "sql" && (mode === "run" || mode === "explain")) void run(mode);
+  });
 
   // A table opened from elsewhere (Tables page): a new tab with its SQL.
   effect(() => {
@@ -86,7 +92,7 @@ export function QueryPage() {
     if (!q) return;
     untracked(() => {
       newTab(q.sql, q.sql.match(/FROM\s+"?([\w.-]+)"?/i)?.[1] ?? undefined);
-      if (q.run) setTimeout(() => void run(), 0);
+      if (q.run) void run("run", q.sql);
     });
   });
 
@@ -104,12 +110,16 @@ export function QueryPage() {
     return o.rows.map((r) => `${label >= 0 ? `── ${o.columns[label].name} ${r[label]} ──\n` : ""}${String(r[p] ?? "")}`).join("\n");
   });
 
-  const preview = (table: string, ts?: string) =>
-    newTab(`SELECT *\nFROM ${quoteIdent(table)}${ts ? `\nORDER BY ${quoteIdent(ts)} DESC` : ""}\nLIMIT ${prefs().previewLimit};`, table) && setTimeout(() => void run(), 0);
+  const preview = (table: string, ts?: string) => {
+    const query = `SELECT *\nFROM ${quoteIdent(table)}${ts ? `\nORDER BY ${quoteIdent(ts)} DESC` : ""}\nLIMIT ${prefs().previewLimit};`;
+    newTab(query, table);
+    void run("run", query);
+  };
 
   const editorPane = () => (
     <View style={{ flex: 1, minHeight: 0 }}>
       <View class="flex-row items-center border-b border-border bg-muted/40" style={{ height: 36, paddingHorizontal: 6, gap: 2 }}>
+        <Scroll horizontal style={{ flex: 1, minWidth: 0, height: 36 }} contentStyle={{ flexDirection: "row", gap: 2 }} scrollbar={false}>
         <Each of={tabs()} key={(t) => t.id}>
           {(t) => (
             <View
@@ -130,6 +140,7 @@ export function QueryPage() {
             </View>
           )}
         </Each>
+        </Scroll>
         <Button icon="plus" variant="ghost" size="sm" hint="New tab (Ctrl+T)" onPress={() => newTab()} testID="new-tab" />
       </View>
       <View class="flex-row items-center border-b border-border" style={{ height: 44, paddingHorizontal: 10, gap: 6 }}>
@@ -140,6 +151,7 @@ export function QueryPage() {
         )}
         <Button label="Explain" icon="plan" variant="outline" onPress={() => void run("explain")} disabled={running()} testID="explain" hint="EXPLAIN (Ctrl+Shift+Enter)" />
         <Button icon="chart" variant="ghost" onPress={() => void run("analyze")} disabled={running()} testID="analyze" hint="EXPLAIN ANALYZE: run it and show where the time went" />
+        {compactWorkspace() ? <Button icon="panel" variant="ghost" active={showSide()} hint="Schema and history" onPress={() => showSide.update((open) => !open)} testID="query-tools" /> : null}
       </View>
       <Editor
         testID="sql-editor"
@@ -149,6 +161,7 @@ export function QueryPage() {
         value={activeTab().sql}
         onChange={(e) => setTabSql(activeTabId(), e.value)}
         placeholder="SELECT …"
+        softWrap={compactWorkspace()}
         fontSize={13}
         style={{ flex: 1 }}
       />
@@ -196,11 +209,11 @@ export function QueryPage() {
         ) : output()!.kind === "affected" ? (
           <EmptyState icon="check" title={`${(output() as { affected: number }).affected.toLocaleString()} rows affected`} testID="affected" />
         ) : isPlan(records()) ? (
-          <View class="bg-muted/40" style={{ flex: 1, padding: 12 }}>
+          <Scroll class="bg-muted/40" style={{ flex: 1 }} contentStyle={{ padding: 12 }}>
             <Text class="font-mono text-xs text-foreground" style={{ userSelect: "text" }} testID="plan">
               {planText()}
             </Text>
-          </View>
+          </Scroll>
         ) : view() === "chart" && chart() ? (
           <View style={{ flex: 1, padding: 12 }}>
             <TimeSeriesChart testID="query-chart" data={chart()!.data} series={chart()!.series} style={{ flex: 1 }} />
@@ -264,34 +277,32 @@ export function QueryPage() {
       <EmptyState icon="history" title="No queries yet" hint="Queries you run show here." />
     );
 
-  return (
-    <ResizablePanelGroup axis="horizontal" style={{ flex: 1 }} handleClass="bg-border w-px hover:bg-primary">
-      <ResizablePanel size={270} minSize={200} maxSize={480} fixed>
-        <View class="bg-background" style={{ flex: 1, padding: 10, gap: 8 }}>
-          <Segmented
-            value={side()}
-            options={[
-              { value: "schema", label: "Schema", icon: "database" },
-              { value: "history", label: "History", icon: "history" },
-            ]}
-            onChange={(v) => side.set(v)}
-            testID="side"
-          />
-          {side() === "schema" ? (
-            <SchemaExplorer onPreview={preview} onInsert={(t) => editor?.insert(t)} />
-          ) : (
-            historyPane()
-          )}
-        </View>
-      </ResizablePanel>
-      <ResizablePanel minSize={400}>
-        <ResizablePanelGroup axis="vertical" style={{ flex: 1 }} handleClass="bg-border h-px hover:bg-primary">
-          <ResizablePanel size={300} minSize={140}>
-            {editorPane()}
-          </ResizablePanel>
-          <ResizablePanel minSize={160}>{resultsPane()}</ResizablePanel>
-        </ResizablePanelGroup>
-      </ResizablePanel>
+  const sidePane = () => (
+    <View class="bg-background" style={{ flex: 1, padding: 10, gap: 8 }}>
+      <Segmented
+        value={side()}
+        options={[
+          { value: "schema", label: "Schema", icon: "database" },
+          { value: "history", label: "History", icon: "history" },
+        ]}
+        onChange={(v) => side.set(v)}
+        testID="side"
+      />
+      {side() === "schema" ? (
+        <SchemaExplorer onPreview={preview} onInsert={(t) => editor?.insert(t)} />
+      ) : (
+        historyPane()
+      )}
+    </View>
+  );
+  const mainPane = () => (
+    <ResizablePanelGroup axis="vertical" style={{ flex: 1 }} handleClass="bg-border h-px hover:bg-primary">
+      <ResizablePanel size={compactWorkspace() ? 210 : 300} minSize={120}>{editorPane()}</ResizablePanel>
+      <ResizablePanel minSize={120}>{resultsPane()}</ResizablePanel>
     </ResizablePanelGroup>
+  );
+
+  return (
+    <WorkspaceSplit size={250} minSide={200} maxSide={440} minMain={400} side={sidePane()} main={mainPane()} compactSide={showSide()} />
   );
 }

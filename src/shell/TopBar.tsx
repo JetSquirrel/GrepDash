@@ -3,17 +3,18 @@ import { PopMenu } from "../ui/PopMenu";
 
 import { page, setPrefs } from "../state/app";
 import { activeProfile, checkConnection, connection, databaseList, profiles, setDatabase, status, useProfile } from "../state/connection";
-import { Icon } from "../ui/icons";
+import { Icon, Logo } from "../ui/icons";
 import { Button, StatusDot, WithHint } from "../ui/kit";
 import { PAGE_TITLES } from "./Sidebar";
+import { phoneLayout } from "../ui/layout";
 
 function Chip(props: { icon: "database" | "server"; label: string; detail?: string; testID: string }) {
   return (
-    <View class="flex-row items-center rounded-md border border-border bg-background px-2.5 hover:bg-accent" style={{ gap: 7, height: 32, maxWidth: 360 }} testID={props.testID}>
+    <View class="flex-row items-center rounded-md border border-border bg-background px-2.5 hover:bg-accent" style={{ gap: 7, height: 32, maxWidth: phoneLayout() ? 104 : 360 }} testID={props.testID}>
       <Icon name={props.icon} size={15} />
-      <Text class="text-sm text-foreground" style={{ numberOfLines: 1, flexShrink: 1 }}>
+      {phoneLayout() && props.icon === "server" ? null : <Text class="text-sm text-foreground" style={{ numberOfLines: 1, flexShrink: 1 }}>
         {props.label}
-      </Text>
+      </Text>}
       {props.detail ? (
         <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1, flexShrink: 1 }}>
           {props.detail}
@@ -35,11 +36,11 @@ export function TopBar() {
     return s.state === "error" ? s.message : s.state === "ok" ? `GreptimeDB ${s.version} at ${connection().url}` : `Connecting to ${connection().url}`;
   };
   return (
-    <View class="flex-row items-center border-b border-border bg-background" style={{ height: 52, paddingHorizontal: 16, gap: 10 }} testID="topbar">
-      <Text class="text-base font-semibold text-foreground" testID="page-title">
+    <View class="flex-row items-center border-b border-border bg-background" style={{ height: 52, paddingHorizontal: phoneLayout() ? 10 : 16, gap: phoneLayout() ? 5 : 10 }} testID="topbar">
+      {phoneLayout() ? <Logo size={22} /> : null}
+      <Text class="text-base font-semibold text-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1 }} testID="page-title">
         {PAGE_TITLES[page()]}
       </Text>
-      <View style={{ flex: 1 }} />
       <WithHint hint={statusDetail()}>
         <View
           role="button"
@@ -50,7 +51,7 @@ export function TopBar() {
           style={{ gap: 7, height: 32 }}
         >
           <StatusDot tone={tone()} />
-          {status().state === "ok" ? null : (
+          {status().state === "ok" || phoneLayout() ? null : (
             <Text class="text-xs text-muted-foreground" testID="status-text">
               {statusText()}
             </Text>
@@ -69,6 +70,7 @@ export function TopBar() {
       </PopMenu>
       <PopMenu
         testID="conn-switcher"
+        align="end"
         accessibilityLabel={`Connection: ${activeProfile().name}`}
         items={[
           ...profiles().map((p) => ({ id: `p:${p.id}`, label: `${p.name}  ·  ${p.conn.url}`, checked: p.id === activeProfile().id })),

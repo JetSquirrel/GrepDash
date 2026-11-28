@@ -16,13 +16,13 @@ export interface PopMenuItem {
  * A menu of the app's own rows, opened by its trigger (the children). Unlike `MenuButton`, which hands the
  * items to the system's menu, it works on every platform, the web and headless tests included.
  */
-export function PopMenu(props: { items: PopMenuItem[]; onSelect: (e: { id: string }) => void; children: JSX.Element; testID?: string; accessibilityLabel?: string; align?: "start" | "end" }) {
+export function PopMenu(props: { items: PopMenuItem[]; onSelect: (e: { id: string }) => void; children: JSX.Element; testID?: string; accessibilityLabel?: string; align?: "start" | "end"; placement?: "top" | "bottom" }) {
   const open = signal(false);
   return (
     <Menu
       open={open()}
       onOpenChange={(e) => open.set(e.open)}
-      placement="bottom"
+      placement={props.placement ?? "bottom"}
       align={props.align ?? "start"}
       offset={4}
       popupClass="rounded-lg border border-border bg-popover p-1 shadow-lg"
