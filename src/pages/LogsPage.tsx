@@ -1,5 +1,5 @@
-import { Clipboard, cleanup, effect, signal, Text, untracked, View } from "nsh";
-import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { Clipboard, cleanup, effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { compactWorkspace, WorkspaceSplit } from "../ui/layout";
 import { LogStore, LogView, type LogEntry, type LogLevel } from "nsh-o11y";
 import { describe, errorMessage, escapeLiteral, quoteIdent, sql, tables, timestampScale, toMillis, type ColumnInfo, type ColumnSchema } from "../lib/greptime";
 import { formatDateTime } from "../lib/results";
@@ -234,8 +234,9 @@ export function LogsPage() {
   };
 
   return (
-    <View style={{ flex: 1, padding: 16, gap: 12 }}>
-      <View class="flex-row items-center" style={{ gap: 8 }}>
+    <View style={{ flex: 1, padding: compactWorkspace() ? 10 : 16, gap: 8 }}>
+      <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
+        <View class="flex-row items-center" style={{ flex: 1, minWidth: compactWorkspace() ? "100%" : 340, gap: 8 }}>
         <Dropdown
           value={table()}
           items={tableNames().map((n) => ({ value: n, title: n }))}
@@ -244,11 +245,12 @@ export function LogsPage() {
             void load();
           }}
           placeholder="Log table"
-          width={220}
+          width={compactWorkspace() ? 130 : 220}
           searchable
           testID="log-table"
         />
         <TextField value={search()} onChange={(v) => search.set(v)} onSubmit={() => void load()} placeholder="Search messages…" icon="search" testID="log-search-text" />
+        </View>
         <TimeRangePicker
           value={range()}
           onChange={(id) => {
@@ -259,14 +261,14 @@ export function LogsPage() {
         <Button label={live() ? "Live" : "Live tail"} icon={live() ? "pause" : "live"} variant={live() ? "primary" : "outline"} onPress={() => live.update((v) => !v)} testID="live" hint="Stream new lines every 3 seconds" />
         <Button label="Search" icon="search" variant="primary" onPress={() => void load()} busy={loading()} testID="log-search" />
       </View>
-      <View class="flex-row items-center" style={{ gap: 8 }}>
+      <View class="flex-row items-center" style={{ gap: 6 }}>
         <View class="flex-row items-center rounded-md border border-input bg-background" style={{ flex: 1, height: 32, paddingLeft: 10, gap: 8 }}>
           <Text class="font-mono text-xs font-semibold text-primary">WHERE</Text>
           <TextField value={where()} onChange={(v) => where.set(v)} onSubmit={() => void load()} placeholder={`"level" = 'error' AND "service" = 'payments'`} mono bare testID="log-where" />
         </View>
         <Text class="text-xs text-muted-foreground">Limit</Text>
-        <TextField value={limit()} onChange={(v) => limit.set(v)} onSubmit={() => void load()} width={80} numeric testID="log-limit" />
-        <Button icon="query" variant="ghost" hint="Open this query in SQL Query" onPress={() => lastSql() && openInQuery(lastSql(), true)} testID="logs-open-query" />
+        <TextField value={limit()} onChange={(v) => limit.set(v)} onSubmit={() => void load()} width={compactWorkspace() ? 54 : 80} numeric testID="log-limit" />
+        <Button icon="query" variant="ghost" hint="Open in Tables SQL" onPress={() => lastSql() && openInQuery(lastSql(), true)} testID="logs-open-query" />
       </View>
       {error() ? <ErrorBox message={error()!} onDismiss={() => error.set(null)} /> : null}
       {mapping() ? (
@@ -287,16 +289,10 @@ export function LogsPage() {
         {!tableNames().length && !loading() ? (
           <EmptyState icon="logs" title="No log tables" hint="Any table with a timestamp and a text column reads as logs." testID="logs-empty" />
         ) : (
-          <ResizablePanelGroup axis="horizontal" style={{ flex: 1 }} handleClass="bg-border w-px hover:bg-primary">
-            <ResizablePanel minSize={400}>
-              <View style={{ flex: 1, padding: 12 }}>
-                <LogView testID="logs" data={store} onSelect={(e) => selected.set(e)} onTraceClick={(id) => hasTraces() && openTrace(id)} style={{ flex: 1 }} />
-              </View>
-            </ResizablePanel>
-            <ResizablePanel size={360} minSize={260} fixed visible={!!selected()}>
-              {selected() ? details() : <View />}
-            </ResizablePanel>
-          </ResizablePanelGroup>
+          <WorkspaceSplit size={340} minSide={250} minMain={360} compactSide={!!selected()} compactMain={!selected()}
+            side={selected() ? <Scroll style={{ flex: 1 }}>{details()}</Scroll> : null}
+            main={<View style={{ flex: 1, padding: compactWorkspace() ? 6 : 12 }}><LogView testID="logs" data={store} onSelect={(e) => selected.set(e)} onTraceClick={(id) => hasTraces() && openTrace(id)} style={{ flex: 1 }} /></View>}
+            sideVisible={!!selected()} sideAfter />
         )}
       </Card>
     </View>

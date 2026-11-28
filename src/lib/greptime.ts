@@ -286,8 +286,6 @@ export interface Pipeline {
 /** The built-in pipelines every GreptimeDB has. */
 export const BUILTIN_PIPELINES = ["greptime_identity", "greptime_trace_v1"];
 
-const isNoPipelinesYet = (e: unknown) => /greptime_private\.pipelines|Table not found/i.test(errorMessage(e));
-
 /** The version format the pipelines API names a version by: UTC, nanoseconds. */
 export function pipelineVersion(createdAt: unknown): string {
   const s = String(createdAt);
@@ -298,13 +296,11 @@ export function pipelineVersion(createdAt: unknown): string {
 }
 
 export async function listPipelines(c: Connection): Promise<Pipeline[]> {
-  try {
-    const rows = await sqlRows(c, `SELECT name, max(created_at) AS created_at FROM greptime_private.pipelines GROUP BY name ORDER BY created_at DESC`);
-    return rows.map((r) => ({ name: String(r.name), version: pipelineVersion(r.created_at), createdMs: toMillis(r.created_at, 1e-6) }));
-  } catch (e) {
-    if (isNoPipelinesYet(e)) return [];
-    throw e;
-  }
+  // GreptimeDB creates the metadata table when the first custom pipeline is saved.
+  const metadata = await sqlRows(c, `SELECT table_name FROM information_schema.tables WHERE table_schema = 'greptime_private' AND table_name = 'pipelines'`);
+  if (!metadata.length) return [];
+  const rows = await sqlRows(c, `SELECT name, max(created_at) AS created_at FROM greptime_private.pipelines GROUP BY name ORDER BY created_at DESC`);
+  return rows.map((r) => ({ name: String(r.name), version: pipelineVersion(r.created_at), createdMs: toMillis(r.created_at, 1e-6) }));
 }
 
 export async function getPipeline(c: Connection, name: string): Promise<Pipeline> {

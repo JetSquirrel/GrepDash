@@ -4,6 +4,7 @@
   "version": "0.2.0",
   "build": 2,
   "nsh": ">=0.7",
+  "web": { "host": "./web-host.js" },
   "window": {
     "title": "GrepDash",
     "defaultSize": { "width": 1440, "height": 900 },

@@ -13,6 +13,7 @@ const S = "String";
 const SQL_ROUTES: [RegExp, (q: string) => unknown][] = [
   [/^SELECT version\(\)/i, () => records([["v", S]], [["1.3.1"]])],
   [/^SHOW DATABASES/i, () => records([["Database", S]], [["public"], ["information_schema"]])],
+  [/table_schema = 'greptime_private' AND table_name = 'pipelines'/i, () => records([["table_name", S]], [["pipelines"]])],
   [/^EXPLAIN ANALYZE/i, () => records([["stage", "UInt32"], ["node", "UInt32"], ["plan", S]], [[0, 0, "CooperativeExec metrics=[output_rows: 1]"]])],
   [/^EXPLAIN /i, () => records([["plan_type", S], ["plan", S]], [["logical_plan", "TableScan: cpu"], ["physical_plan", "MergeScanExec"]])],
   [
@@ -128,7 +129,7 @@ interface Seen {
 }
 
 /** A GreptimeDB on localhost:4000 that answers what the dashboard asks. */
-function greptime(seen: Seen = { sql: [], requests: [] }, extra: Record<string, unknown> = {}) {
+function greptime(seen: Seen = { sql: [], requests: [] }, extra: Record<string, unknown> = {}, hasPipelines = true) {
   const sqlOf = (r: StubRequest) => new URLSearchParams(r.body ?? "").get("sql") ?? "";
   const log = (r: StubRequest) => {
     seen.requests.push(r);
@@ -141,7 +142,7 @@ function greptime(seen: Seen = { sql: [], requests: [] }, extra: Record<string, 
       const q = sqlOf(r);
       seen.sql.push(q);
       const route = SQL_ROUTES.find(([re]) => re.test(q));
-      const body: any = route ? route[1](q) : records([["a", "Int64"]], [[1]]);
+      const body: any = !hasPipelines && q.includes("table_name = 'pipelines'") ? records([["table_name", S]], []) : route ? route[1](q) : records([["a", "Int64"]], [[1]]);
       return { status: body.__status ?? 200, body };
     },
     [`GET ${DB}/v1/prometheus/api/v1/label/__name__/values*`]: { body: { status: "success", data: ["up"] } },
@@ -167,15 +168,23 @@ const size = { width: 1400, height: 900 };
 const CONNECTED = "label:GreptimeDB 1.3.1: GreptimeDB 1.3.1 at http://localhost:4000";
 const tabs = (sql: string) => ({ "grepdash.tabs": JSON.stringify({ tabs: [{ id: "a", title: "q", sql }], active: "a" }) });
 
+async function goToSql(app: Awaited<ReturnType<typeof open>>) {
+  await app.press("id:nav-tables");
+  await app.press("id:tables-view-sql");
+  await app.waitFor("id:sql-editor");
+}
+
 test("connects and shows the server version", async () => {
   const app = await open("./App.tsx", { network: greptime(), ...size });
   await app.waitFor(CONNECTED);
-  expect(app.texts()).toContain("SQL Query");
+  await app.waitFor("id:page-dashboards");
+  expect(app.shows("id:nav-query")).toBe(false);
 });
 
 test("runs SQL from the shortcut, shows rows, then a chart", async () => {
   const app = await open("./App.tsx", { network: greptime(), storage: tabs("select ts, host, usage from cpu"), ...size });
   await app.waitFor(CONNECTED);
+  await goToSql(app);
   await app.keyboard.press("mod+enter");
   await app.waitFor("id:results");
   expect(app.texts()).toContain("2 rows");
@@ -185,6 +194,7 @@ test("runs SQL from the shortcut, shows rows, then a chart", async () => {
 
 test("shows a query's error and keeps it in history", async () => {
   const app = await open("./App.tsx", { network: greptime(), storage: tabs("select * from nope"), ...size });
+  await goToSql(app);
   await app.press("id:run");
   await app.waitFor("id:error");
   expect(app.texts()).toContain("Table not found: greptime.public.nope");
@@ -195,6 +205,7 @@ test("shows a query's error and keeps it in history", async () => {
 test("explains a query", async () => {
   const seen: Seen = { sql: [], requests: [] };
   const app = await open("./App.tsx", { network: greptime(seen), storage: tabs("select * from cpu;"), ...size });
+  await goToSql(app);
   await app.press("id:explain");
   await app.waitFor("id:plan");
   expect(seen.sql).toContain("EXPLAIN select * from cpu");
@@ -202,6 +213,7 @@ test("explains a query", async () => {
 
 test("the schema explorer lists the tables", async () => {
   const app = await open("./App.tsx", { network: greptime(), ...size });
+  await goToSql(app);
   await app.waitFor("id:schema-tree");
   expect(app.texts()).toContain("app_logs");
 });
@@ -243,8 +255,12 @@ test("browses a table's columns and DDL, then queries it", async () => {
   await app.press("id:table-tab-ddl");
   await app.waitFor("id:ddl");
   await app.press("id:query-table");
+  await app.waitFor("id:page-tables");
   await app.waitFor("id:results");
   expect(app.texts()).toContain("3 rows");
+  await app.press("id:tables-view-browse");
+  await app.press("id:tables-view-sql");
+  await app.waitFor("id:results");
 });
 
 test("writes line protocol", async () => {
@@ -269,6 +285,15 @@ test("opens a pipeline and dry-runs it", async () => {
   await app.waitFor("id:dryrun-result");
   const dry = seen.requests.find((r) => r.url.includes("/dryrun"))!;
   expect(JSON.parse(dry.body!).pipeline).toBe("version: 2\nprocessors: []\n");
+});
+
+test("opens pipelines before the first custom pipeline exists", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen, {}, false), ...size });
+  await app.press("id:nav-pipelines");
+  await app.waitFor("text:No pipelines yet");
+  expect(seen.sql.some((q) => q.includes("table_name = 'pipelines'"))).toBe(true);
+  expect(seen.sql.some((q) => q.includes("FROM greptime_private.pipelines"))).toBe(false);
 });
 
 test("lists flows", async () => {

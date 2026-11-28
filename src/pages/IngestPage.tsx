@@ -1,6 +1,7 @@
 import { effect, Picker, signal, Text, untracked, View } from "nsh";
 import { BUILTIN_PIPELINES, errorMessage, influxWrite, ingestLogs, listPipelines, type Precision } from "../lib/greptime";
 import { openInQuery, toast } from "../state/app";
+import { compactWorkspace } from "../ui/layout";
 import { connection, dbVersion } from "../state/connection";
 import { Icon } from "../ui/icons";
 import { Badge, Button, Card, Dropdown, ErrorBox, Segmented, TabBar, TextArea, TextField } from "../ui/kit";
@@ -121,12 +122,12 @@ export function IngestPage() {
   );
 
   return (
-    <View style={{ flex: 1, padding: 16, gap: 12 }}>
+    <View style={{ flex: 1, padding: compactWorkspace() ? 10 : 16, gap: 10 }}>
       <TabBar
         value={tab()}
         tabs={[
-          { value: "influx", label: "InfluxDB line protocol", icon: "metrics" },
-          { value: "logs", label: "Logs through a pipeline", icon: "logs" },
+          { value: "influx", label: compactWorkspace() ? "Line protocol" : "InfluxDB line protocol", icon: "metrics" },
+          { value: "logs", label: compactWorkspace() ? "Log pipeline" : "Logs through a pipeline", icon: "logs" },
         ]}
         onChange={(t) => {
           tab.set(t);
@@ -149,7 +150,7 @@ export function IngestPage() {
           </View>
           <TextArea value={lines()} onChange={(v) => lines.set(v)} placeholder="cpu,host=web-1 usage=42.5 1764230400000" flex testID="influx-lines" />
           {result()}
-          <View class="flex-row items-center" style={{ gap: 8 }}>
+          <View class="flex-row flex-wrap items-center" style={{ gap: 6 }}>
             <Button
               label="Insert sample"
               icon="code"
@@ -168,9 +169,9 @@ export function IngestPage() {
         </Card>
       ) : (
         <Card style={{ flex: 1, gap: 12 }}>
-          <View class="flex-row items-end" style={{ gap: 10 }}>
-            <TextField label="Table" value={logTable()} onChange={(v) => logTable.set(v)} width={220} mono testID="logs-table" />
-            <Dropdown label="Pipeline" value={pipeline()} items={pipelines().map((p) => ({ value: p, title: p, group: BUILTIN_PIPELINES.includes(p) ? "Built-in" : "Yours" }))} onChange={(v) => pipeline.set(v)} width={240} testID="logs-pipeline" />
+          <View class="flex-row flex-wrap items-end" style={{ gap: 8 }}>
+            <TextField label="Table" value={logTable()} onChange={(v) => logTable.set(v)} width={compactWorkspace() ? 130 : 220} mono testID="logs-table" />
+            <Dropdown label="Pipeline" value={pipeline()} items={pipelines().map((p) => ({ value: p, title: p, group: BUILTIN_PIPELINES.includes(p) ? "Built-in" : "Yours" }))} onChange={(v) => pipeline.set(v)} width={compactWorkspace() ? 160 : 240} testID="logs-pipeline" />
             <View style={{ gap: 5 }}>
               <Text class="text-xs font-medium text-muted-foreground">Format</Text>
               <Segmented
@@ -187,7 +188,7 @@ export function IngestPage() {
           </View>
           <TextArea value={logBody()} onChange={(v) => logBody.set(v)} placeholder='{"timestamp": "2026-01-01T00:00:00Z", "level": "info", "message": "hello"}' flex testID="logs-body" />
           {result()}
-          <View class="flex-row items-center" style={{ gap: 8 }}>
+          <View class="flex-row flex-wrap items-center" style={{ gap: 6 }}>
             <Button
               label="Insert sample"
               icon="code"

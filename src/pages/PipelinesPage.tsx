@@ -8,6 +8,7 @@ import { confirmDanger } from "../ui/confirm";
 import { Icon } from "../ui/icons";
 import { Badge, Button, Card, EmptyState, ErrorBox, Loading, SectionTitle, TextArea, TextField } from "../ui/kit";
 import { ResultTable } from "../ui/ResultTable";
+import { compactWorkspace, WorkspaceSplit } from "../ui/layout";
 
 export const PIPELINE_TEMPLATE = `# A pipeline turns each incoming record into a row.
 # Docs: https://docs.greptime.com/reference/pipeline/pipeline-config
@@ -163,129 +164,133 @@ export function PipelinesPage() {
   });
   const editing = () => isNew() || !!current();
 
-  return (
-    <ResizablePanelGroup axis="horizontal" style={{ flex: 1 }} handleClass="bg-border w-px hover:bg-primary">
-      <ResizablePanel size={280} minSize={220} maxSize={480} fixed>
-        <View class="bg-background" style={{ flex: 1, padding: 10, gap: 8 }}>
-          <View class="flex-row items-center" style={{ gap: 6 }}>
-            <Text class="text-sm font-medium text-foreground" style={{ flex: 1 }}>
-              Pipelines
-            </Text>
-            <Button label="New" icon="plus" size="sm" variant="primary" onPress={create} testID="pipeline-new" />
-          </View>
-          <TextField value={filter()} onChange={(v) => filter.set(v)} placeholder="Filter" icon="search" testID="pipeline-filter" block />
-          {loading() && !list().length ? (
-            <Loading />
+  const showEditor = signal(false);
+  const showNew = () => { create(); showEditor.set(true); };
+  const browser = () => (
+    <View class="bg-background" style={{ flex: 1, padding: 10, gap: 8 }}>
+      <View class="flex-row items-center" style={{ gap: 6 }}>
+        <Text class="text-sm font-medium text-foreground" style={{ flex: 1 }}>
+          Pipelines
+        </Text>
+        <Button label="New" icon="plus" size="sm" variant="primary" onPress={showNew} testID="pipeline-new" />
+      </View>
+      <TextField value={filter()} onChange={(v) => filter.set(v)} placeholder="Filter" icon="search" testID="pipeline-filter" block />
+      {loading() && !list().length ? (
+        <Loading />
+      ) : (
+        <View style={{ flex: 1, gap: 8 }}>
+          {shown().length ? (
+            <List each={shown()} keyExtractor={(p) => p.name} style={{ flex: 1 }} testID="pipeline-list">
+              {(p) => (
+                <View
+                  role="button"
+                  accessibilityLabel={p().name}
+                  accessibilityState={{ selected: selected() === p().name }}
+                  onPress={() => { showEditor.set(true); void open(p().name); }}
+                  class={`flex-row items-center rounded-md px-2 ${selected() === p().name ? "bg-accent" : "hover:bg-accent"}`}
+                  style={{ gap: 8, paddingVertical: 6 }}
+                >
+                  <Icon name="pipeline" size={15} color={selected() === p().name ? "primary" : "muted-foreground"} />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text class="font-mono text-xs text-foreground" style={{ numberOfLines: 1 }}>
+                      {p().name}
+                    </Text>
+                    <Text class="text-xs text-muted-foreground" style={{ fontSize: 10 }}>
+                      {`updated ${formatAgo(p().createdMs)}`}
+                    </Text>
+                  </View>
+                </View>
+              )}
+            </List>
           ) : (
-            <View style={{ flex: 1, gap: 8 }}>
-              {shown().length ? (
-                <List each={shown()} keyExtractor={(p) => p.name} style={{ flex: 1 }} testID="pipeline-list">
-                  {(p) => (
-                    <View
-                      role="button"
-                      accessibilityLabel={p().name}
-                      accessibilityState={{ selected: selected() === p().name }}
-                      onPress={() => void open(p().name)}
-                      class={`flex-row items-center rounded-md px-2 ${selected() === p().name ? "bg-accent" : "hover:bg-accent"}`}
-                      style={{ gap: 8, paddingVertical: 6 }}
-                    >
-                      <Icon name="pipeline" size={15} color={selected() === p().name ? "primary" : "muted-foreground"} />
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text class="font-mono text-xs text-foreground" style={{ numberOfLines: 1 }}>
-                          {p().name}
-                        </Text>
-                        <Text class="text-xs text-muted-foreground" style={{ fontSize: 10 }}>
-                          {`updated ${formatAgo(p().createdMs)}`}
-                        </Text>
-                      </View>
+            <EmptyState icon="pipeline" title="No pipelines yet" hint="Create one to parse logs into columns as they are written." />
+          )}
+          <SectionTitle title="Built in" />
+          <Each of={BUILTIN_PIPELINES}>
+            {(n) => (
+              <View class="flex-row items-center px-2" style={{ gap: 8, height: 26 }}>
+                <Icon name="bolt" size={13} />
+                <Text class="font-mono text-xs text-muted-foreground">{n()}</Text>
+              </View>
+            )}
+          </Each>
+        </View>
+      )}
+    </View>
+  );
+  const editorView = () => (
+    <View style={{ flex: 1, padding: compactWorkspace() ? 8 : 16, gap: 8, minWidth: 0 }}>
+      {compactWorkspace() ? <View style={{ alignSelf: "flex-start" }}><Button label="Pipelines" icon="chevronLeft" variant="ghost" onPress={() => showEditor.set(false)} testID="pipelines-back" /></View> : null}
+      {error() ? <ErrorBox message={error()!} onDismiss={() => error.set(null)} /> : null}
+      {!editing() ? (
+        <EmptyState
+          icon="pipeline"
+          title="Select or create a pipeline"
+          hint="Parse and transform logs as they arrive. Try a sample before saving."
+          action={<Button label="New pipeline" icon="plus" variant="primary" onPress={showNew} />}
+          testID="pipelines-empty"
+        />
+      ) : (
+        <ResizablePanelGroup axis="vertical" style={{ flex: 1 }} handleClass="h-3 bg-transparent">
+          <ResizablePanel minSize={compactWorkspace() ? 150 : 220}>
+            <Card style={{ flex: 1 }} padded={false}>
+              <View class="flex-row flex-wrap items-center border-b border-border" style={{ padding: 8, gap: 6 }}>
+                {isNew() ? (
+                  <TextField value={name()} onChange={(v) => name.set(v)} placeholder="pipeline_name" mono width={compactWorkspace() ? undefined : 260} testID="pipeline-name" />
+                ) : (
+                  <Text class="font-mono text-sm font-semibold text-foreground" style={{ flexShrink: 1, numberOfLines: 1 }} testID="pipeline-title">
+                    {name()}
+                  </Text>
+                )}
+                {current() ? <Badge label={current()!.version.slice(0, 19)} mono /> : <Badge label="new" tone="primary" />}
+                {dirty() ? <Badge label="unsaved" tone="warning" /> : null}
+                {compactWorkspace() ? null : <View style={{ flex: 1 }} />}
+                {current() ? <Button icon="trash" variant="ghost" hint="Delete this pipeline" busy={busy() === "delete"} onPress={() => void remove()} testID="pipeline-delete" /> : null}
+                <Button icon="ingest" variant="ghost" hint="Write logs with it (Ingest)" onPress={() => page.set("ingest")} />
+                <Button label={isNew() ? "Create" : "Save version"} icon="save" variant="primary" busy={busy() === "save"} disabled={!isNew() && !dirty()} onPress={() => void save()} testID="pipeline-save" />
+              </View>
+              <Editor testID="pipeline-yaml" accessibilityLabel="Pipeline YAML" language="yaml" value={yaml()} onChange={(e) => yaml.set(e.value)} fontSize={13} softWrap={compactWorkspace()} style={{ flex: 1 }} />
+            </Card>
+          </ResizablePanel>
+          <ResizablePanel size={300} minSize={180}>
+            <Card style={{ flex: 1, gap: 8 }}>
+              <View class="flex-row items-center" style={{ gap: 8 }}>
+                <Text class="text-sm font-medium text-foreground" style={{ flex: 1 }}>
+                  Try it on sample data
+                </Text>
+                {compactWorkspace() ? null : <Text class="text-xs text-muted-foreground">Nothing is written</Text>}
+                <Button label="Run" icon="play" variant="outline" busy={busy() === "dry"} onPress={() => void tryIt()} testID="pipeline-dryrun" />
+              </View>
+              <View style={{ flex: 1, flexDirection: compactWorkspace() ? "column" : "row", gap: 8, minHeight: 0 }}>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <TextArea value={sample()} onChange={(v) => sample.set(v)} placeholder="JSON, NDJSON or text lines" flex minHeight={compactWorkspace() ? 48 : undefined} testID="pipeline-sample" />
+                </View>
+                <View class="rounded-md border border-border" style={{ flex: 1, minWidth: 0 }}>
+                  {dry() ? (
+                    <ResultTable
+                      compact
+                      testID="dryrun-result"
+                      columns={dry()!.schema.map((c) => ({ name: c.name, data_type: `${c.data_type}${c.column_type ? ` · ${c.column_type}` : ""}` }))}
+                      rows={dry()!.rows}
+                    />
+                  ) : (
+                    <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 12 }}>
+                      <Text class="text-xs text-muted-foreground" style={{ textAlign: "center" }}>
+                        Run turns the sample into the rows this pipeline would write.
+                      </Text>
                     </View>
                   )}
-                </List>
-              ) : (
-                <EmptyState icon="pipeline" title="No pipelines yet" hint="Create one to parse logs into columns as they are written." />
-              )}
-              <SectionTitle title="Built in" />
-              <Each of={BUILTIN_PIPELINES}>
-                {(n) => (
-                  <View class="flex-row items-center px-2" style={{ gap: 8, height: 26 }}>
-                    <Icon name="bolt" size={13} />
-                    <Text class="font-mono text-xs text-muted-foreground">{n()}</Text>
-                  </View>
-                )}
-              </Each>
-            </View>
-          )}
-        </View>
-      </ResizablePanel>
-      <ResizablePanel minSize={520}>
-        <View style={{ flex: 1, padding: 16, gap: 12 }}>
-          {error() ? <ErrorBox message={error()!} onDismiss={() => error.set(null)} /> : null}
-          {!editing() ? (
-            <EmptyState
-              icon="pipeline"
-              title="Select or create a pipeline"
-              hint="Pipelines parse, transform and index log records on write: POST /v1/events/logs?pipeline_name=…"
-              action={<Button label="New pipeline" icon="plus" variant="primary" onPress={create} />}
-              testID="pipelines-empty"
-            />
-          ) : (
-            <ResizablePanelGroup axis="vertical" style={{ flex: 1 }} handleClass="h-3 bg-transparent">
-              <ResizablePanel minSize={220}>
-                <Card style={{ flex: 1 }} padded={false}>
-                  <View class="flex-row items-center border-b border-border" style={{ padding: 10, gap: 8 }}>
-                    {isNew() ? (
-                      <TextField value={name()} onChange={(v) => name.set(v)} placeholder="pipeline_name" mono width={260} testID="pipeline-name" />
-                    ) : (
-                      <Text class="font-mono text-sm font-semibold text-foreground" testID="pipeline-title">
-                        {name()}
-                      </Text>
-                    )}
-                    {current() ? <Badge label={current()!.version.slice(0, 19)} mono /> : <Badge label="new" tone="primary" />}
-                    {dirty() ? <Badge label="unsaved" tone="warning" /> : null}
-                    <View style={{ flex: 1 }} />
-                    {current() ? <Button icon="trash" variant="ghost" hint="Delete this pipeline" busy={busy() === "delete"} onPress={() => void remove()} testID="pipeline-delete" /> : null}
-                    <Button icon="ingest" variant="ghost" hint="Write logs with it (Ingest)" onPress={() => page.set("ingest")} />
-                    <Button label={isNew() ? "Create" : "Save version"} icon="save" variant="primary" busy={busy() === "save"} disabled={!isNew() && !dirty()} onPress={() => void save()} testID="pipeline-save" />
-                  </View>
-                  <Editor testID="pipeline-yaml" accessibilityLabel="Pipeline YAML" language="yaml" value={yaml()} onChange={(e) => yaml.set(e.value)} fontSize={13} style={{ flex: 1 }} />
-                </Card>
-              </ResizablePanel>
-              <ResizablePanel size={300} minSize={180}>
-                <Card style={{ flex: 1, gap: 8 }}>
-                  <View class="flex-row items-center" style={{ gap: 8 }}>
-                    <Text class="text-sm font-medium text-foreground" style={{ flex: 1 }}>
-                      Try it on sample data
-                    </Text>
-                    <Text class="text-xs text-muted-foreground">Nothing is written</Text>
-                    <Button label="Run" icon="play" variant="outline" busy={busy() === "dry"} onPress={() => void tryIt()} testID="pipeline-dryrun" />
-                  </View>
-                  <View style={{ flex: 1, flexDirection: "row", gap: 10, minHeight: 0 }}>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <TextArea value={sample()} onChange={(v) => sample.set(v)} placeholder="JSON, NDJSON or text lines" flex testID="pipeline-sample" />
-                    </View>
-                    <View class="rounded-md border border-border" style={{ flex: 1, minWidth: 0 }}>
-                      {dry() ? (
-                        <ResultTable
-                          compact
-                          testID="dryrun-result"
-                          columns={dry()!.schema.map((c) => ({ name: c.name, data_type: `${c.data_type}${c.column_type ? ` · ${c.column_type}` : ""}` }))}
-                          rows={dry()!.rows}
-                        />
-                      ) : (
-                        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 12 }}>
-                          <Text class="text-xs text-muted-foreground" style={{ textAlign: "center" }}>
-                            Run turns the sample into the rows this pipeline would write.
-                          </Text>
-                        </View>
-                      )}
-                    </View>
-                  </View>
-                </Card>
-              </ResizablePanel>
-            </ResizablePanelGroup>
-          )}
-        </View>
-      </ResizablePanel>
-    </ResizablePanelGroup>
+                </View>
+              </View>
+            </Card>
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      )}
+    </View>
+  );
+
+  return (
+    <WorkspaceSplit size={250} minSide={190} maxSide={440} minMain={450} side={browser()} main={editorView()}
+      compactSide={!showEditor()} compactMain={showEditor()} />
   );
 }

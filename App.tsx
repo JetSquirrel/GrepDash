@@ -5,11 +5,10 @@ import { IngestPage } from "./src/pages/IngestPage";
 import { LogsPage } from "./src/pages/LogsPage";
 import { MetricsPage } from "./src/pages/MetricsPage";
 import { PipelinesPage } from "./src/pages/PipelinesPage";
-import { QueryPage } from "./src/pages/query/QueryPage";
 import { SettingsPage } from "./src/pages/SettingsPage";
 import { TablesPage } from "./src/pages/TablesPage";
 import { TracesPage } from "./src/pages/TracesPage";
-import { Sidebar } from "./src/shell/Sidebar";
+import { MobileNav, Sidebar } from "./src/shell/Sidebar";
 import { Toasts } from "./src/shell/Toasts";
 import { TopBar } from "./src/shell/TopBar";
 import { loadPrefs, page } from "./src/state/app";
@@ -17,13 +16,12 @@ import { checkConnection, loadConnections } from "./src/state/connection";
 import { loadDashboards } from "./src/state/dashboards";
 import { loadQueries } from "./src/state/queries";
 import { Loading } from "./src/ui/kit";
+import { phoneLayout } from "./src/ui/layout";
 
 function renderPage() {
   switch (page()) {
     case "dashboards":
       return <DashboardsPage />;
-    case "query":
-      return <QueryPage />;
     case "metrics":
       return <MetricsPage />;
     case "logs":
@@ -59,12 +57,13 @@ function App() {
         <Loading label="Starting…" />
       ) : (
         <View style={{ flex: 1, flexDirection: "row" }}>
-          <Sidebar />
+          {phoneLayout() ? null : <Sidebar />}
           <View style={{ flex: 1, minWidth: 0 }}>
             <TopBar />
             <View style={{ flex: 1, minHeight: 0 }} testID={`page-${page()}`}>
               {renderPage()}
             </View>
+            {phoneLayout() ? <MobileNav /> : null}
           </View>
           <Toasts />
         </View>

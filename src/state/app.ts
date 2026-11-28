@@ -1,9 +1,10 @@
 import { setColorScheme, signal } from "nsh";
 import { load, save } from "./store";
 
-export type Page = "dashboards" | "query" | "metrics" | "logs" | "traces" | "tables" | "ingest" | "pipelines" | "flows" | "settings";
+export type Page = "dashboards" | "metrics" | "logs" | "traces" | "tables" | "ingest" | "pipelines" | "flows" | "settings";
 
-export const page = signal<Page>("query");
+export const page = signal<Page>("dashboards");
+export const tablesView = signal<"browse" | "sql">("browse");
 
 export type Theme = "system" | "light" | "dark";
 
@@ -66,7 +67,8 @@ export const intent = signal<Intent>({ n: 0 });
 let intentN = 0;
 export function openInQuery(sql: string, run = true) {
   intent.set({ n: ++intentN, query: { sql, run } });
-  page.set("query");
+  tablesView.set("sql");
+  page.set("tables");
 }
 export function openTrace(traceId: string) {
   intent.set({ n: ++intentN, trace: traceId });

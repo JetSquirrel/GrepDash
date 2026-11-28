@@ -1,6 +1,6 @@
 import { Clipboard, cleanup, computed, effect, Picker, Scroll, signal, Text, untracked, View } from "nsh";
 import { PopMenu } from "../../ui/PopMenu";
-import { Editor, ResizablePanel, ResizablePanelGroup, type EditorRef } from "nsh/base";
+import { Editor, type EditorRef } from "nsh/base";
 import { createChartSync } from "nsh-o11y";
 import { ALL, dashboardToHcl, PANEL_TEMPLATES, PANEL_TYPES, parseDashboard, type Dashboard, type PanelType, type QueryContext, type Variable } from "../../lib/dashboard";
 import { importGrafana } from "../../lib/grafana";
@@ -15,6 +15,7 @@ import { Badge, Button, Dropdown, EmptyState, TextArea } from "../../ui/kit";
 import { REFRESH, rangeSeconds, RefreshPicker, TimeRangePicker } from "../../ui/TimeRange";
 import { stepFor } from "../MetricsPage";
 import { PanelView } from "./panels";
+import { compactWorkspace, phoneLayout, WorkspaceSplit } from "../../ui/layout";
 
 const NEW_DASHBOARD = `dashboard "new-dashboard" {
   title      = "New dashboard"
@@ -155,7 +156,7 @@ function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; c
                 <View class="flex-row flex-wrap">
                   <Each of={row().panels} key={(p) => `${p.id}:${p.line}`}>
                     {(p) => (
-                      <View style={{ width: `${(p().width / 24) * 100}%`, height: p().height * UNIT_LINE + 10, padding: 5 }}>
+                      <View style={{ width: phoneLayout() ? (p().type === "stat" ? "50%" : "100%") : `${(p().width / 24) * 100}%`, height: p().height * UNIT_LINE + 10, padding: 5 }}>
                         <PanelView panel={p()} ctx={ctx} conn={connection} tick={tick} sync={sync} />
                       </View>
                     )}
@@ -174,11 +175,11 @@ function ListView() {
   const items = computed(() => dashboards().map((d) => ({ ...d, ...summary(d) })));
   return (
     <View style={{ flex: 1, padding: 16, gap: 14 }}>
-      <View class="flex-row items-center" style={{ gap: 8 }}>
+      <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
         <Text class="text-sm text-muted-foreground" style={{ flex: 1 }}>
           {`${items().length} dashboards`}
         </Text>
-        <Button label="Import Grafana JSON" icon="download" variant="outline" onPress={() => mode.set({ kind: "import" })} testID="dash-import" />
+        <Button label={phoneLayout() ? "Import Grafana" : "Import Grafana JSON"} icon="download" variant="outline" onPress={() => mode.set({ kind: "import" })} testID="dash-import" />
         <Button label="New" icon="plus" variant="primary" onPress={() => mode.set({ kind: "edit", key: null })} testID="dash-new" />
       </View>
       {items().length ? (
@@ -186,7 +187,7 @@ function ListView() {
           <View class="flex-row flex-wrap" style={{ marginHorizontal: -6 }}>
             <Each of={items()} key={(d) => d.key}>
               {(d) => (
-                <View style={{ width: "33.33%", minWidth: 260, padding: 6 }}>
+                <View style={{ width: phoneLayout() ? "100%" : "33.33%", minWidth: phoneLayout() ? 0 : 260, padding: 6 }}>
                   <View
                     role="button"
                     accessibilityLabel={d().title}
@@ -270,71 +271,76 @@ function EditView(props: { key_: string | null; notes?: string[] }) {
 
   const problems = () => [...parsed().errors.map((e) => ({ ...e, kind: "error" as const })), ...parsed().warnings.map((w) => ({ ...w, kind: "warning" as const }))];
 
-  return (
-    <ResizablePanelGroup axis="horizontal" style={{ flex: 1 }} handleClass="bg-border w-px hover:bg-primary">
-      <ResizablePanel size={560} minSize={380}>
-        <View style={{ flex: 1 }}>
-          <View class="flex-row items-center border-b border-border" style={{ height: 44, paddingHorizontal: 10, gap: 6 }}>
-            <PopMenu testID="add-panel" accessibilityLabel="Add panel" items={PANEL_TYPES.map((t) => ({ id: t, label: `${t[0].toUpperCase()}${t.slice(1)} panel` }))} onSelect={(e) => addPanel(e.id as PanelType)}>
-              <View class="flex-row items-center rounded-md border border-border bg-background px-2.5 hover:bg-accent" style={{ gap: 6, height: 32 }}>
-                <Icon name="plus" size={15} />
-                <Text class="text-sm text-foreground">Add panel</Text>
-                <Icon name="chevronDown" size={12} />
-              </View>
-            </PopMenu>
-            <Button
-              icon="format"
-              variant="ghost"
-              hint="Format (rewrites the HCL; comments are dropped)"
-              onPress={() => {
-                const r = parseDashboard(text());
-                if (r.dashboard && !r.errors.length) onChange(dashboardToHcl(r.dashboard));
-              }}
-            />
-            <Button icon="copy" variant="ghost" hint="Copy HCL" onPress={() => void Clipboard.writeText(text()).then(() => toast("Copied HCL", "success"))} />
-            <View style={{ flex: 1 }} />
-            <Button label="Cancel" variant="ghost" onPress={() => mode.set(props.key_ ? { kind: "view", key: props.key_ } : { kind: "list" })} testID="dash-cancel" />
-            <Button label="Save" icon="save" variant="primary" onPress={save} testID="dash-save" />
+  const preview = signal(false);
+  const source = () => (
+    <View style={{ flex: 1 }}>
+      <View class="flex-row flex-wrap items-center border-b border-border" style={{ minHeight: 44, paddingHorizontal: 8, paddingVertical: 4, gap: 4 }}>
+        <PopMenu testID="add-panel" accessibilityLabel="Add panel" items={PANEL_TYPES.map((t) => ({ id: t, label: `${t[0].toUpperCase()}${t.slice(1)} panel` }))} onSelect={(e) => addPanel(e.id as PanelType)}>
+          <View class="flex-row items-center rounded-md border border-border bg-background px-2.5 hover:bg-accent" style={{ gap: 6, height: 32 }}>
+            <Icon name="plus" size={15} />
+            <Text class="text-sm text-foreground">Add panel</Text>
+            <Icon name="chevronDown" size={12} />
           </View>
-          {props.notes?.length ? (
-            <View class="border-b border-border bg-warning/10" style={{ padding: 10, gap: 3 }} testID="import-notes">
-              <Text class="text-xs font-medium text-foreground">Imported from Grafana. Not carried over:</Text>
-              <Each of={props.notes}>{(n) => <Text class="text-xs text-muted-foreground">{`· ${n()}`}</Text>}</Each>
-            </View>
-          ) : null}
-          <Editor testID="dash-hcl" accessibilityLabel="Dashboard HCL" ref={(r) => (editor = r)} language="hcl" value={text()} onChange={(e) => onChange(e.value)} fontSize={13} style={{ flex: 1 }} />
-          <View class="border-t border-border" style={{ maxHeight: 140 }}>
-            {problems().length ? (
-              <Scroll style={{ maxHeight: 140 }}>
-                <Each of={problems()}>
-                  {(pr) => (
-                    <View role="button" accessibilityLabel={pr().message} onPress={() => goto(pr().line)} class="flex-row items-center px-3 py-1 hover:bg-accent" style={{ gap: 8 }} testID={`problem-${pr().kind}`}>
-                      <Icon name="alert" size={13} color={pr().kind === "error" ? "destructive" : "warning"} />
-                      <Text class="font-mono text-xs text-muted-foreground" style={{ width: 52 }}>{`line ${pr().line}`}</Text>
-                      <Text class="text-xs text-foreground" style={{ flex: 1 }}>
-                        {pr().message}
-                      </Text>
-                    </View>
-                  )}
-                </Each>
-              </Scroll>
-            ) : (
-              <View class="flex-row items-center px-3" style={{ gap: 6, height: 28 }}>
-                <Icon name="check" size={13} color="success" />
-                <Text class="text-xs text-muted-foreground">No problems</Text>
-              </View>
-            )}
-          </View>
+        </PopMenu>
+        <Button
+          icon="format"
+          variant="ghost"
+          hint="Format (rewrites the HCL; comments are dropped)"
+          onPress={() => {
+            const r = parseDashboard(text());
+            if (r.dashboard && !r.errors.length) onChange(dashboardToHcl(r.dashboard));
+          }}
+        />
+        <Button icon="copy" variant="ghost" hint="Copy HCL" onPress={() => void Clipboard.writeText(text()).then(() => toast("Copied HCL", "success"))} />
+        <View style={{ flex: 1 }} />
+        {compactWorkspace() ? <Button icon="monitor" variant="outline" hint="Preview dashboard" onPress={() => preview.set(true)} testID="dash-preview" /> : null}
+        <Button label={compactWorkspace() ? undefined : "Cancel"} icon={compactWorkspace() ? "x" : undefined} accessibilityLabel="Cancel" variant="ghost" onPress={() => mode.set(props.key_ ? { kind: "view", key: props.key_ } : { kind: "list" })} testID="dash-cancel" />
+        <Button label="Save" icon="save" variant="primary" onPress={save} testID="dash-save" />
+      </View>
+      {props.notes?.length ? (
+        <View class="border-b border-border bg-warning/10" style={{ padding: 10, gap: 3 }} testID="import-notes">
+          <Text class="text-xs font-medium text-foreground">Imported from Grafana. Not carried over:</Text>
+          <Each of={props.notes}>{(n) => <Text class="text-xs text-muted-foreground">{`· ${n()}`}</Text>}</Each>
         </View>
-      </ResizablePanel>
-      <ResizablePanel minSize={420}>
+      ) : null}
+      <Editor testID="dash-hcl" accessibilityLabel="Dashboard HCL" ref={(r) => (editor = r)} language="hcl" value={text()} onChange={(e) => onChange(e.value)} fontSize={13} softWrap={compactWorkspace()} style={{ flex: 1 }} />
+      <View class="border-t border-border" style={{ maxHeight: 140 }}>
+        {problems().length ? (
+          <Scroll style={{ maxHeight: 140 }}>
+            <Each of={problems()}>
+              {(pr) => (
+                <View role="button" accessibilityLabel={pr().message} onPress={() => goto(pr().line)} class="flex-row items-center px-3 py-1 hover:bg-accent" style={{ gap: 8 }} testID={`problem-${pr().kind}`}>
+                  <Icon name="alert" size={13} color={pr().kind === "error" ? "destructive" : "warning"} />
+                  <Text class="font-mono text-xs text-muted-foreground" style={{ width: 52 }}>{`line ${pr().line}`}</Text>
+                  <Text class="text-xs text-foreground" style={{ flex: 1 }}>
+                    {pr().message}
+                  </Text>
+                </View>
+              )}
+            </Each>
+          </Scroll>
+        ) : (
+          <View class="flex-row items-center px-3" style={{ gap: 6, height: 28 }}>
+            <Icon name="check" size={13} color="success" />
+            <Text class="text-xs text-muted-foreground">No problems</Text>
+          </View>
+        )}
+      </View>
+    </View>
+  );
+  const rendered = () => (
+    <View style={{ flex: 1, minHeight: 0 }}>
+      {compactWorkspace() ? <View style={{ alignSelf: "flex-start", padding: 6 }}><Button label="Editor" icon="chevronLeft" variant="ghost" onPress={() => preview.set(false)} testID="dash-preview-back" /></View> : null}
         {parsed().dashboard ? (
           <DashboardView dashboard={parsed().dashboard!} />
         ) : (
           <EmptyState icon="alert" title="The preview shows once the HCL reads" hint={parsed().errors[0] ? `line ${parsed().errors[0].line}: ${parsed().errors[0].message}` : undefined} />
         )}
-      </ResizablePanel>
-    </ResizablePanelGroup>
+    </View>
+  );
+
+  return (
+    <WorkspaceSplit side={source()} main={rendered()} size={520} minSide={350} minMain={390} compactSide={!preview()} compactMain={preview()} />
   );
 }
 

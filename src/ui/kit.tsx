@@ -1,4 +1,4 @@
-import { Canvas, cleanup, signal, Text, token, View, type JSX } from "nsh";
+import { Canvas, cleanup, Scroll, signal, Text, token, View, type JSX } from "nsh";
 import { Input, Select, Tooltip } from "nsh/base";
 import { Icon, type IconName } from "./icons";
 
@@ -351,6 +351,7 @@ export function Segmented<T extends string>(props: { value: T; options: { value:
 export function TabBar<T extends string>(props: { value: T; tabs: { value: T; label: string; icon?: IconName; badge?: string }[]; onChange: (v: T) => void; right?: JSX.Element; testID?: string }) {
   return (
     <View class="flex-row items-center border-b border-border" style={{ gap: 4, minHeight: 36 }}>
+      <Scroll horizontal style={{ flex: 1, minWidth: 0, height: 36 }} contentStyle={{ flexDirection: "row", gap: 4 }} scrollbar={false}>
       <Each of={props.tabs}>
         {(t) => (
           <View
@@ -360,7 +361,7 @@ export function TabBar<T extends string>(props: { value: T; tabs: { value: T; la
             accessibilityState={{ selected: props.value === t().value }}
             onPress={() => props.onChange(t().value)}
             class={`flex-row items-center border-b-2 px-2 ${props.value === t().value ? "border-primary" : "border-transparent hover:border-border"}`}
-            style={{ gap: 6, height: 36, marginBottom: -1 }}
+            style={{ gap: 6, height: 36 }}
           >
             {t().icon ? <Icon name={t().icon!} size={14} color={props.value === t().value ? "foreground" : "muted-foreground"} /> : null}
             <Text class={`text-sm ${props.value === t().value ? "font-medium text-foreground" : "text-muted-foreground"}`}>{t().label}</Text>
@@ -368,7 +369,7 @@ export function TabBar<T extends string>(props: { value: T; tabs: { value: T; la
           </View>
         )}
       </Each>
-      <View style={{ flex: 1 }} />
+      </Scroll>
       {props.right ?? null}
     </View>
   );
