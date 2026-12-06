@@ -4,6 +4,7 @@
 // client, because a draft is plain JSON with an id and a revision.
 
 import { escapeLiteral, quoteIdent } from "./greptime";
+import { ExactInteger, parseImportJson, stringifyImportJson } from "./importJson";
 
 export type TaskId = "import-logs" | "aggregate" | "browse";
 
@@ -64,6 +65,8 @@ export interface Draft {
   id: string;
   /** Bumped on every change, so a stale copy can be detected before saving. */
   revision: number;
+  /** Last successfully written revision of an import. */
+  lastWrittenRevision?: number;
   task: TaskId;
   steps: Step[];
   connection: ConnectionRef;
@@ -143,7 +146,7 @@ export function parseRecords(text: string, format: "ndjson" | "json"): ParsedRec
   if (format === "json") {
     let v: unknown;
     try {
-      v = JSON.parse(t);
+      v = parseImportJson(t);
     } catch (e) {
       return { records, errors: [{ record: 0, message: `Not valid JSON: ${e instanceof Error ? e.message : String(e)}` }] };
     }
@@ -154,7 +157,7 @@ export function parseRecords(text: string, format: "ndjson" | "json"): ParsedRec
   const lines = t.split("\n").filter((l) => l.trim());
   lines.forEach((line, i) => {
     try {
-      const v = JSON.parse(line);
+      const v = parseImportJson(line);
       if (isObject(v)) records.push(v);
       else (records.push({}), errors.push({ record: i, message: "Not a JSON object" }));
     } catch {
@@ -165,15 +168,15 @@ export function parseRecords(text: string, format: "ndjson" | "json"): ParsedRec
   return { records, errors };
 }
 
-const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v) && !(v instanceof ExactInteger);
 
 /** The source text with one record's field set to a new value: how a failing value is corrected in place. */
 export function setRecordField(text: string, format: "ndjson" | "json", record: number, field: string, value: unknown): string {
   if (format === "json") {
-    const v = JSON.parse(text.trim());
+    const v = parseImportJson(text.trim());
     const list = Array.isArray(v) ? v : [v];
     list[record] = { ...(list[record] as object), [field]: value };
-    return JSON.stringify(Array.isArray(v) ? list : list[0], null, 2);
+    return Array.isArray(v) ? "[\n" + list.map((r) => "  " + stringifyImportJson(r)).join(",\n") + "\n]" : stringifyImportJson(list[0]);
   }
   let i = -1;
   return text
@@ -182,13 +185,14 @@ export function setRecordField(text: string, format: "ndjson" | "json", record: 
       if (!line.trim()) return line;
       i++;
       if (i !== record) return line;
-      return JSON.stringify({ ...JSON.parse(line), [field]: value });
+      return stringifyImportJson({ ...(parseImportJson(line) as object), [field]: value });
     })
     .join("\n");
 }
 
 export function inferType(v: unknown): FieldType {
   if (typeof v === "boolean") return "boolean";
+  if (v instanceof ExactInteger) return "int64";
   if (typeof v === "number") return Number.isInteger(v) ? "int64" : "float64";
   if (v && typeof v === "object") return "json";
   return "string";
@@ -205,13 +209,17 @@ export function castValue(v: unknown, type: FieldType | "time"): { value: unknow
   if (v == null) return { value: null };
   switch (type) {
     case "string":
-      return { value: typeof v === "object" ? JSON.stringify(v) : String(v) };
+      return { value: typeof v === "object" && !(v instanceof ExactInteger) ? stringifyImportJson(v) : String(v) };
     case "int64": {
-      const n = typeof v === "number" ? v : typeof v === "string" && /^-?\d+$/.test(v.trim()) ? Number(v) : NaN;
-      return Number.isInteger(n) ? { value: n } : { error: `${show(v)} is not a whole number` };
+      if (v instanceof ExactInteger) return { value: v };
+      if (typeof v === "string" && /^-?\d+$/.test(v.trim())) {
+        const digits = BigInt(v.trim()).toString();
+        return { value: Number.isSafeInteger(Number(digits)) ? Number(digits) : new ExactInteger(digits) };
+      }
+      return typeof v === "number" && Number.isInteger(v) ? { value: v } : { error: `${show(v)} is not a whole number` };
     }
     case "float64": {
-      const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN;
+      const n = typeof v === "number" ? v : v instanceof ExactInteger || (typeof v === "string" && v.trim()) ? Number(v) : NaN;
       return Number.isFinite(n) ? { value: n } : { error: `${show(v)} is not a number` };
     }
     case "boolean":
@@ -243,9 +251,13 @@ export function parseTime(v: unknown, format: TimeFormat): { ms: number } | { er
     }
     return { error: `${show(v)} is not an RFC 3339 time, such as 2026-01-31T08:00:00Z` };
   }
-  const n = typeof v === "number" ? v : typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v) : NaN;
-  if (!Number.isFinite(n)) return { error: `${show(v)} is not a time in ${TIME_FORMATS.find((f) => f.value === format)!.label.toLowerCase()}` };
-  return { ms: n * EPOCH_MS[format] };
+  const integer = v instanceof ExactInteger ? v.digits : typeof v === "string" && /^-?\d+$/.test(v.trim()) ? v.trim() : undefined;
+  const n = typeof v === "number" ? v : integer === undefined ? NaN : Number(integer);
+  const ms = integer !== undefined && (format === "epoch_us" || format === "epoch_ns")
+    ? Number(BigInt(integer) / (format === "epoch_us" ? 1000n : 1000000n))
+    : n * EPOCH_MS[format];
+  if (Number.isNaN(new Date(ms).getTime())) return { error: `${show(v)} is not a time in ${TIME_FORMATS.find((f) => f.value === format)!.label.toLowerCase()}` };
+  return { ms };
 }
 
 export const TIME_FORMATS: { value: TimeFormat; label: string }[] = [
@@ -258,7 +270,8 @@ export const TIME_FORMATS: { value: TimeFormat; label: string }[] = [
 
 /** The time format a sample value most likely has. */
 export function guessTimeFormat(v: unknown): TimeFormat {
-  const n = typeof v === "number" ? v : typeof v === "string" && /^\d+$/.test(v) ? Number(v) : NaN;
+  const numeric = typeof v === "number" ? v : v instanceof ExactInteger || (typeof v === "string" && /^-?\d+$/.test(v)) ? Number(v) : NaN;
+  const n = Math.abs(numeric);
   if (Number.isNaN(n)) return "rfc3339";
   if (n < 1e11) return "epoch_s";
   if (n < 1e14) return "epoch_ms";
@@ -798,7 +811,7 @@ export function importPipelineYaml(draft: Draft): string {
 /** The sample as NDJSON, the body both the dry run and the write send. */
 export function importBody(draft: Draft): string {
   const src = findStep(draft, "source");
-  return src ? parseRecords(src.settings.text, src.settings.format).records.map((r) => JSON.stringify(r)).join("\n") : "";
+  return src ? parseRecords(src.settings.text, src.settings.format).records.map(stringifyImportJson).join("\n") : "";
 }
 
 // ---------------------------------------------------------------- Aggregate over time

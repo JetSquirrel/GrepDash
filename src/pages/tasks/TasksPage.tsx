@@ -1,5 +1,6 @@
 import { computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { importFieldCorrection } from "../../lib/importJson";
 import { allColumns, dryRunPipeline, errorMessage, getPipeline, ingestLogs, savePipeline, sql, tables, type Connection, type Records } from "../../lib/greptime";
 import {
   adaptDraft,
@@ -20,6 +21,7 @@ import {
   TASKS,
   updateStep,
   validateDraft,
+  type ConnectionRef,
   type Context,
   type Draft,
   type Field,
@@ -28,8 +30,8 @@ import {
   type TaskId,
 } from "../../lib/workflow";
 import { ingestWithPipeline, openFlow, openInQuery, openTable, toast } from "../../state/app";
-import { activeId, connection, dbVersion, profiles } from "../../state/connection";
-import { draftFor, drafts, putDraft, resetDraft } from "../../state/drafts";
+import { activeId, connection, dbVersion, profiles, setDatabase, useProfile } from "../../state/connection";
+import { draftFor, drafts, markDraftWritten, putDraft, resetDraft } from "../../state/drafts";
 import { Icon, type IconName } from "../../ui/icons";
 import { Badge, Button, Card, ErrorBox, TextField } from "../../ui/kit";
 import { compactWorkspace, WorkspaceSplit } from "../../ui/layout";
@@ -62,7 +64,8 @@ async function loadSchema(c: Connection) {
 /** The connection a draft names: its profile's credentials with the draft's database. */
 function connectionOf(d: Draft): Connection {
   const p = profiles().find((x) => x.id === d.connection.profile);
-  return p ? { ...p.conn, database: d.connection.database } : connection();
+  if (!p) throw new Error("The task's connection profile is no longer available.");
+  return { ...p.conn, database: d.connection.database };
 }
 
 export function TasksPage() {
@@ -292,15 +295,20 @@ const blocking = (issues: Issue[]) => issues.filter((i) => i.record === undefine
 
 // ---------------------------------------------------------------- Import JSON logs
 
+// A write can outlive its view when the user navigates away mid-request.
+const importWriting = signal(false);
+
 function ImportRun(props: { draft: () => Draft; issues: () => Issue[]; change: (stepId: string, patch: object) => void; result: () => ReturnType<typeof runImport> | null }) {
-  const preview = signal<Preview | null>(null);
-  const busy = signal<"preview" | "write" | null>(null);
+  const preview = signal<(Preview & { draftId: string }) | null>(null);
+  const previewing = signal(false);
   const error = signal<string | null>(null);
-  const done = signal<{ rows: number; table: string; pipeline: string; database: string; revision: number } | null>(null);
+  const done = signal<{ rows: number; table: string; pipeline: string; destination: ConnectionRef } | null>(null);
   const fixes = signal<Record<string, string>>({});
 
   const recordIssues = () => props.issues().filter((i) => i.record !== undefined);
-  const fresh = () => preview()?.revision === props.draft().revision;
+  const fresh = () => preview()?.draftId === props.draft().id && preview()?.revision === props.draft().revision;
+  const written = () => props.draft().lastWrittenRevision === props.draft().revision;
+  const canWrite = () => fresh() && !written() && !previewing() && !importWriting() && props.issues().length === 0;
   const target = () => findStep(props.draft(), "target")?.settings ?? { table: "", pipeline: "" };
 
   /** The rows mapped locally, until GreptimeDB's dry run replaces them. */
@@ -314,41 +322,58 @@ function ImportRun(props: { draft: () => Draft; issues: () => Issue[]; change: (
   };
 
   const doPreview = async () => {
+    if (previewing() || importWriting()) return;
     const d = props.draft();
     error.set(null);
-    done.set(null);
     if (props.issues().length) return error.set("Fix the problems listed before previewing.");
-    busy.set("preview");
+    previewing.set(true);
     try {
       const r = await dryRunPipeline(connectionOf(d), importPipelineYaml(d), importBody(d), "application/x-ndjson");
-      preview.set({ revision: d.revision, columns: r.schema.map((c) => ({ name: c.name, data_type: `${c.data_type}${c.column_type ? ` · ${c.column_type}` : ""}` })), rows: r.rows, note: "" });
+      preview.set({ draftId: d.id, revision: d.revision, columns: r.schema.map((c) => ({ name: c.name, data_type: `${c.data_type}${c.column_type ? ` · ${c.column_type}` : ""}` })), rows: r.rows, note: "" });
     } catch (e) {
       error.set(errorMessage(e));
       preview.set(null);
     } finally {
-      busy.set(null);
+      previewing.set(false);
     }
   };
 
   const write = async () => {
+    if (!canWrite()) return;
     const d = props.draft();
     const t = target();
-    const c = connectionOf(d);
     const name = importPipelineName(t);
-    const yaml = importPipelineYaml(d);
-    busy.set("write");
+    const table = t.table.trim();
+    importWriting.set(true);
     error.set(null);
     try {
+      const c = connectionOf(d);
+      const yaml = importPipelineYaml(d);
       const existing = await getPipeline(c, name).catch(() => null);
       if (existing?.content !== yaml) await savePipeline(c, name, yaml);
-      const rows = await ingestLogs(c, t.table.trim(), name, importBody(d), "application/x-ndjson");
-      done.set({ rows, table: t.table.trim(), pipeline: name, database: c.database, revision: d.revision });
-      toast("Records written", "success", `${rows} rows to ${t.table.trim()}`);
+      const rows = await ingestLogs(c, table, name, importBody(d), "application/x-ndjson");
+      markDraftWritten(d);
+      done.set({ rows, table, pipeline: name, destination: d.connection });
+      toast("Records written", "success", `${rows} rows to ${table}`);
     } catch (e) {
       error.set(errorMessage(e));
     } finally {
-      busy.set(null);
+      importWriting.set(false);
     }
+  };
+
+  const openResult = (open: (result: NonNullable<ReturnType<typeof done>>) => void) => {
+    const result = done();
+    if (!result) return;
+    const { profile, database } = result.destination;
+    const selected = profiles().find((p) => p.id === profile);
+    if (!selected) {
+      toast("The import's connection profile is no longer available", "error");
+      return;
+    }
+    if (activeId() !== profile) useProfile(profile);
+    if (selected.conn.database !== database) setDatabase(database);
+    open(result);
   };
 
   const keyOf = (i: Issue) => `${i.step}|${i.record}|${i.field}`;
@@ -360,8 +385,8 @@ function ImportRun(props: { draft: () => Draft; issues: () => Issue[]; change: (
     const text = fixes()[keyOf(i)] ?? i.value ?? "";
     // A number stays a number when the correction is one (epoch times, counts).
     const original = parseRecords(src.settings.text, src.settings.format).records[i.record]?.[field];
-    const value = typeof original === "number" && text.trim() !== "" && Number.isFinite(Number(text)) ? Number(text) : text;
     try {
+      const value = importFieldCorrection(original, text);
       props.change(src.id, { text: setRecordField(src.settings.text, src.settings.format, i.record, field, value) });
       fixes.update((f) => {
         const { [keyOf(i)]: _, ...rest } = f;
@@ -379,14 +404,14 @@ function ImportRun(props: { draft: () => Draft; issues: () => Issue[]; change: (
         note={fresh() ? `Dry run of pipeline ${importPipelineName(target())}: nothing was written.` : "Mapped here as you edit. Preview checks the rows with GreptimeDB's pipeline dry run and writes nothing."}
         actions={
           <View class="flex-row items-center" style={{ gap: 6 }}>
-            <Button label="Preview" icon="play" variant="outline" busy={busy() === "preview"} onPress={() => void doPreview()} testID="task-preview" />
+            <Button label="Preview" icon="play" variant="outline" busy={previewing()} disabled={importWriting()} onPress={() => void doPreview()} testID="task-preview" />
             <Button
               label="Write these records"
               icon="ingest"
               variant="primary"
-              busy={busy() === "write"}
-              disabled={!fresh() || props.issues().length > 0 || done()?.revision === props.draft().revision}
-              hint="Available after a preview of the current steps"
+              busy={importWriting()}
+              disabled={!canWrite()}
+              hint={written() ? "This revision has already been written" : "Available after a preview of the current steps"}
               onPress={() => void write()}
               testID="import-write"
             />
@@ -395,9 +420,9 @@ function ImportRun(props: { draft: () => Draft; issues: () => Issue[]; change: (
       />
       {error() ? <ErrorBox message={error()!} onDismiss={() => error.set(null)} /> : null}
       {done() ? (
-        <DoneBox message={`Wrote ${done()!.rows} rows to ${done()!.database}.${done()!.table} through pipeline ${done()!.pipeline}.`} testID="import-done">
-          <Button label="Write more with this pipeline" icon="ingest" variant="ghost" size="sm" onPress={() => ingestWithPipeline(done()!.pipeline)} testID="import-ingest" />
-          <Button label="Open target table" icon="table" variant="primary" size="sm" onPress={() => openTable(done()!.table)} testID="open-target" />
+        <DoneBox message={`Wrote ${done()!.rows} rows to ${done()!.destination.database}.${done()!.table} through pipeline ${done()!.pipeline}.`} testID="import-done">
+          <Button label="Write more with this pipeline" icon="ingest" variant="ghost" size="sm" onPress={() => openResult((result) => ingestWithPipeline(result.pipeline))} testID="import-ingest" />
+          <Button label="Open target table" icon="table" variant="primary" size="sm" onPress={() => openResult((result) => openTable(result.table))} testID="open-target" />
         </DoneBox>
       ) : null}
       {recordIssues().length ? (

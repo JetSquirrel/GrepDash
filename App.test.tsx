@@ -358,6 +358,77 @@ test("imports JSON logs: corrects a timestamp in place, previews without writing
   expect(app.shows("id:columns")).toBe(true);
 });
 
+
+test("an import revision stays written after another preview or navigation, and an edit can be written", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: taskStubs(seen), ...size });
+  await app.waitFor(CONNECTED);
+  await app.press("id:nav-tasks");
+  await app.press("id:task-import-logs");
+  await app.press("id:step-target");
+  await app.clear("id:target-table");
+  await app.type("id:target-table", "app_logs");
+
+  await app.press("id:task-preview");
+  await app.waitFor("id:import-preview");
+  await app.press("id:import-write");
+  await app.waitFor("id:import-done");
+
+  await app.press("id:task-preview");
+  await app.waitUntil(() => seen.requests.filter((r) => r.url.includes("/dryrun")).length === 2 && app.enabled("id:task-preview"));
+  expect(app.enabled("id:import-write")).toBe(false);
+  expect(app.shows("id:import-done")).toBe(true);
+
+  await app.press("id:tasks-back");
+  await app.press("id:task-import-logs");
+  await app.press("id:task-preview");
+  await app.waitFor("id:import-preview");
+  expect(app.enabled("id:import-write")).toBe(false);
+
+  await app.press("id:step-target");
+  await app.clear("id:target-table");
+  await app.type("id:target-table", "app_logs_again");
+  expect(app.enabled("id:import-write")).toBe(false);
+  await app.press("id:task-preview");
+  await app.waitFor("id:import-preview");
+  await app.press("id:import-write");
+  await app.waitFor("id:import-done");
+  const writes = seen.requests.filter((r) => r.url.includes("/v1/events/logs"));
+  expect(writes.map((r) => new URL(r.url).searchParams.get("table"))).toEqual(["app_logs", "app_logs_again"]);
+});
+
+test("opening an imported table uses the database where the batch was written", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const network = taskStubs(seen);
+  const handleSql = network[`POST ${DB}/v1/sql*`];
+  const app = await open("./App.tsx", {
+    network: {
+      ...network,
+      ["POST " + DB + "/v1/sql*"]: (r: StubRequest) =>
+        new URLSearchParams(r.body ?? "").get("sql") === "SHOW DATABASES"
+          ? { body: records([["Database", S]], [["public"], ["other"]]) }
+          : handleSql(r),
+    },
+    ...size,
+  });
+  await app.waitFor(CONNECTED);
+  await app.press("id:nav-tasks");
+  await app.press("id:task-import-logs");
+  await app.press("id:step-target");
+  await app.clear("id:target-table");
+  await app.type("id:target-table", "app_logs");
+  await app.press("id:task-preview");
+  await app.waitFor("id:import-preview");
+  await app.press("id:import-write");
+  await app.waitFor("id:import-done");
+
+  await app.press("id:db-switcher");
+  await app.press("id:menu-db:other");
+  await app.press("id:open-target");
+  await app.waitFor("id:table-name");
+  expect(app.texts()).toContain("public.app_logs");
+});
+
 test("aggregates over time: previews a bounded query, creates a Flow only when asked", async () => {
   const seen: Seen = { sql: [], requests: [] };
   const app = await open("./App.tsx", { network: greptime(seen), ...size });

@@ -90,6 +90,25 @@ test("a value is corrected in place in the source records", () => {
   expect(JSON.parse(arr)).toEqual([{ a: 1 }, { a: 3 }]);
 });
 
+
+test("nanosecond timestamps and nested integers stay exact in the import body and after edits", () => {
+  const line = '{"ts":1795776000123456789,"details":{"id":-9223372036854775808},"marker":"\\u0000integer:1795776000123456789","message":"before"}';
+  for (const format of ["ndjson", "json"] as const) {
+    const text = format === "json" ? "[" + line + "]" : line;
+    let draft = importDraft(line);
+    const src = findStep(draft, "source")!;
+    const ts = findStep(draft, "timestamp")!;
+    draft = updateStep(draft, src.id, { format, text });
+    draft = updateStep(draft, ts.id, { field: "ts", format: "epoch_ns" });
+    expect(runImport(draft).issues).toEqual([]);
+    expect(importBody(draft)).toBe(line);
+
+    const edited = setRecordField(text, format, 0, "message", "after");
+    expect(importBody(updateStep(draft, src.id, { text: edited }))).toBe(line.replace('"before"', '"after"'));
+  }
+  expect(parseRecords('{"ts":01795776000123456789}', "ndjson").errors.length).toBe(1);
+});
+
 test("a renamed field's issue points back to the record's own field", () => {
   let d = importDraft();
   const m = findStep(d, "mapping")!;
