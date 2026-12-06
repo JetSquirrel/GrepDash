@@ -398,6 +398,50 @@ test("browses a table with a filter and continues in SQL", async () => {
   expect(writesOf(seen).length).toBe(0);
 });
 
+const stepOrder = (app: Awaited<ReturnType<typeof open>>) => (JSON.parse(app.storage()["grepdash.drafts"] ?? "{}")["import-logs"]?.steps ?? []).map((s: { module: string }) => s.module).join(",");
+
+test("edits the import's steps: removes and inserts timestamp parsing, drags and moves it, refuses a bad move, previews without writing", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.waitFor(CONNECTED);
+  await app.press("id:nav-tasks");
+  await app.press("id:task-import-logs");
+  await app.waitFor("id:step-mapping");
+
+  await app.press("id:step-timestamp");
+  await app.press("id:remove-timestamp");
+  await app.waitUntil(() => !app.shows("id:step-timestamp"));
+  expect(stepOrder(app)).toBe("source,mapping,target");
+
+  await app.press("id:insert-2");
+  await app.press("id:menu-timestamp");
+  await app.waitFor("id:step-timestamp");
+  expect(stepOrder(app)).toBe("source,mapping,timestamp,target");
+  expect(app.texts()).toContain("Parse timestamp");
+  await app.waitFor("id:sample-out");
+
+  await app.drag("id:drag-timestamp", { y: -100 });
+  await app.waitUntil(() => stepOrder(app) === "source,timestamp,mapping,target");
+  await app.press("id:move-down-timestamp");
+  await app.waitUntil(() => stepOrder(app) === "source,mapping,timestamp,target");
+
+  await app.press("id:step-mapping");
+  await app.clear("id:map-to-timestamp");
+  await app.type("id:map-to-timestamp", "time");
+  await app.press("id:step-timestamp");
+  await app.waitUntil(() => app.texts().includes("time · RFC 3339"));
+  await app.press("id:move-up-timestamp");
+  await app.waitFor("id:edit-error");
+  expect(app.texts()).toContain("Can't move Parse timestamp there: Parse timestamp needs the field time, which no step before it provides. The steps are as they were.");
+  expect(stepOrder(app)).toBe("source,mapping,timestamp,target");
+
+  await app.press("id:task-preview");
+  await app.waitFor("id:import-preview");
+  const dry = JSON.parse(seen.requests.find((r) => r.url.includes("/dryrun"))!.body!);
+  expect(dry.pipeline).toContain('"timestamp, time"');
+  expect(writesOf(seen).length).toBe(0);
+});
+
 test("a pipeline's ingest shortcut carries the pipeline over", async () => {
   const app = await open("./App.tsx", { network: greptime(), ...size });
   await app.press("id:nav-pipelines");

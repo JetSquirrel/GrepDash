@@ -7,6 +7,10 @@ import {
   findStep,
   importBody,
   importPipelineYaml,
+  insertableModules,
+  insertStep,
+  moveStep,
+  removeStep,
   newDraft,
   parseRecords,
   parseTime,
@@ -169,4 +173,45 @@ test("browse reads the chosen columns with filters, newest first", () => {
 test("every change bumps the revision", () => {
   const d = importDraft();
   expect(updateStep(d, d.steps[3].id, { table: "x" }).revision).toBe(d.revision + 1);
+});
+
+test("moves keep fixed steps in place and refuse to put a step before a field it needs", () => {
+  let d = importDraft();
+  const ts = findStep(d, "timestamp")!;
+  const up = moveStep(d, ts.id, 1);
+  expect(up.ok && up.draft.steps.map((s) => s.module)).toEqual(["source", "timestamp", "mapping", "target"]);
+  expect(up.ok && up.draft.revision).toBe(d.revision + 1);
+  expect(moveStep(d, ts.id, 0).ok && (moveStep(d, ts.id, 0) as { draft: Draft }).draft.steps[0].module).toBe("source");
+  expect(moveStep(d, d.steps[0].id, 2)).toEqual({ ok: false, message: "File or pasted records stays first." });
+
+  const m = findStep(d, "mapping")!;
+  d = updateStep(d, m.id, { fields: m.settings.fields.map((f) => (f.from === "ts" ? { ...f, to: "time" } : f)) });
+  expect(findStep(d, "timestamp")!.settings.field).toBe("time");
+  const refused = moveStep(d, ts.id, 1);
+  expect(refused).toEqual({ ok: false, message: "Can't move Parse timestamp there: Parse timestamp needs the field time, which no step before it provides. The steps are as they were." });
+});
+
+test("compatible modules insert between steps, fitted to the fields that reach them", () => {
+  let d = importDraft();
+  const removed = removeStep(d, findStep(d, "timestamp")!.id);
+  expect(removed.ok).toBe(true);
+  d = (removed as { draft: Draft }).draft;
+  expect(insertableModules(d, 0)).toEqual([]);
+  expect(insertableModules(d, 2).map((m) => m.kind)).toEqual(["timestamp"]);
+  expect(insertableModules(d, 3)).toEqual([]);
+  const ins = insertStep(d, "timestamp", 2);
+  expect(ins.ok).toBe(true);
+  const after = (ins as { draft: Draft }).draft;
+  expect(after.steps.map((s) => s.module)).toEqual(["source", "mapping", "timestamp", "target"]);
+  expect(findStep(after, "timestamp")!.settings.field).toBe("ts");
+  expect(removeStep(after, findStep(after, "target")!.id)).toEqual({ ok: false, message: "Target table is needed by this task." });
+});
+
+test("removing a step a later one depends on is refused", () => {
+  let d = importDraft();
+  const m = findStep(d, "mapping")!;
+  d = updateStep(d, m.id, { fields: m.settings.fields.map((f) => (f.from === "ts" ? { ...f, to: "time" } : f)) });
+  const r = removeStep(d, m.id);
+  expect(r.ok).toBe(false);
+  expect((r as { message: string }).message.startsWith("Can't remove Map fields: Parse timestamp needs the field time")).toBe(true);
 });
