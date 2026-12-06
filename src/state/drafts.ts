@@ -24,6 +24,14 @@ export function putDraft(d: Draft) {
   save("drafts", drafts());
 }
 
+/** A write can finish after the draft has been edited or reset. Only update the same draft. */
+export function markDraftWritten(written: Draft) {
+  const current = drafts()[written.task];
+  if (current?.id === written.id && (current.lastWrittenRevision ?? 0) < written.revision) {
+    putDraft({ ...current, lastWrittenRevision: written.revision });
+  }
+}
+
 /** Back to the template's example. */
 export function resetDraft(task: TaskId, connection: ConnectionRef): Draft {
   const fresh = newDraft(task, connection);

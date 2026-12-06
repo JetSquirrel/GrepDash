@@ -4,6 +4,7 @@ import {
   aggregateFlowSql,
   aggregatePreviewSql,
   browseSql,
+  EMPTY_CONTEXT,
   findStep,
   importBody,
   importPipelineYaml,
@@ -92,6 +93,25 @@ test("a value is corrected in place in the source records", () => {
   expect(runImport(updateStep(d, src.id, { text: fixed })).issues).toEqual([]);
   const arr = setRecordField('[{"a":1},{"a":2}]', "json", 1, "a", 3);
   expect(JSON.parse(arr)).toEqual([{ a: 1 }, { a: 3 }]);
+});
+
+
+test("nanosecond timestamps and nested integers stay exact in the import body and after edits", () => {
+  const line = '{"ts":1795776000123456789,"details":{"id":-9223372036854775808},"marker":"\\u0000integer:1795776000123456789","message":"before"}';
+  for (const format of ["ndjson", "json"] as const) {
+    const text = format === "json" ? "[" + line + "]" : line;
+    let draft = importDraft(line);
+    const src = findStep(draft, "source")!;
+    const ts = findStep(draft, "timestamp")!;
+    draft = updateStep(draft, src.id, { format, text });
+    draft = updateStep(draft, ts.id, { field: "ts", format: "epoch_ns" });
+    expect(runImport(draft).issues).toEqual([]);
+    expect(importBody(draft)).toBe(line);
+
+    const edited = setRecordField(text, format, 0, "message", "after");
+    expect(importBody(updateStep(draft, src.id, { text: edited }))).toBe(line.replace('"before"', '"after"'));
+  }
+  expect(parseRecords('{"ts":01795776000123456789}', "ndjson").errors.length).toBe(1);
 });
 
 test("a renamed field's issue points back to the record's own field", () => {
@@ -214,4 +234,25 @@ test("removing a step a later one depends on is refused", () => {
   const r = removeStep(d, m.id);
   expect(r.ok).toBe(false);
   expect((r as { message: string }).message.startsWith("Can't remove Map fields: Parse timestamp needs the field time")).toBe(true);
+});
+
+test("reordering waits for the table schema and preserves the filter and revision", () => {
+  const initial = adaptDraft(newDraft("browse", REF), ctx);
+  let draft = updateStep(initial, findStep(initial, "table")!.id, { table: "cpu" }, ctx);
+  const filter = findStep(draft, "filter")!;
+  const columns = findStep(draft, "columns")!;
+  const first = moveStep(draft, filter.id, 1, ctx);
+  if (!first.ok) throw new Error(first.message);
+  draft = updateStep(first.draft, columns.id, { columns: ["usage"] }, ctx);
+  const conditions = [{ id: "host-filter", column: "host", op: "=" as const, value: "api" }];
+  draft = updateStep(draft, filter.id, { conditions }, ctx);
+
+  const loading = moveStep(draft, columns.id, 1, EMPTY_CONTEXT);
+  expect(loading).toEqual({ ok: false, message: "Wait until the table's columns are available. The steps are as they were." });
+  const loaded = moveStep(draft, columns.id, 1, ctx);
+  expect(loaded.ok).toBe(false);
+  if (loaded.ok) throw new Error("Expected the move to be rejected");
+  expect(loaded.message).toContain("Filter needs the field host");
+  expect(findStep(draft, "filter")?.settings.conditions).toEqual(conditions);
+  expect(browseSql(adaptDraft(draft, ctx), ctx)).toContain('WHERE "host" = \'api\'');
 });
