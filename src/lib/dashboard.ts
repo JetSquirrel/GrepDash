@@ -9,6 +9,7 @@ import { HclError, parseHcl, writeHcl, type HclBlock, type HclBody, type HclValu
  *     refresh    = "30s"
  *
  *     variable "host" {
+ *       multi = true
  *       query = "SELECT DISTINCT host FROM host_stats ORDER BY host"
  *       all   = true
  *     }
@@ -84,7 +85,8 @@ export interface Variable {
   promql?: string;
   /** An "All" choice: `$name` reads `.*` (regex) for PromQL and stays out of SQL. */
   all: boolean;
-  default?: string;
+  multi?: boolean;
+  default?: string | string[];
 }
 
 export interface Dashboard {
@@ -254,13 +256,15 @@ export function parseDashboard(src: string): ParseResult {
       rows.push(row);
     } else if (b.type === "variable") {
       const name = b.labels[0];
-      const vr = new Reader(b.body, `variable "${name}"`, ["label", "values", "query", "promql", "all", "default"]);
+      const vr = new Reader(b.body, `variable "${name}"`, ["label", "values", "query", "promql", "all", "multi", "default"]);
       if (!name || !/^\w+$/.test(name)) vr.errors.push({ message: "a variable is named with letters, digits and _", line: b.line });
       const values = vr.list("values")?.map(String);
       const query = vr.str("query");
       const promql = vr.str("promql");
       if (!values && !query && !promql) vr.errors.push({ message: `variable "${name}": give values, query (SQL) or promql (label_values(metric, label))`, line: b.line });
-      variables.push({ name: name ?? "", label: vr.str("label"), values, query, promql, all: vr.bool("all"), default: vr.str("default") });
+      const multi = vr.bool("multi");
+      const initial = multi && Array.isArray(b.body.attrs.default?.value) ? vr.list("default")?.map(String) : vr.str("default");
+      variables.push({ name: name ?? "", label: vr.str("label"), values, query, promql, all: vr.bool("all"), ...(multi ? { multi } : {}), default: initial });
       out.errors.push(...vr.errors);
       out.warnings.push(...vr.warnings);
     } else out.warnings.push({ message: `dashboard: unknown block ${b.type}`, line: b.line });
@@ -323,6 +327,7 @@ export function dashboardToHcl(d: Dashboard): string {
         ["query", v.query],
         ["promql", v.promql],
         ["all", v.all || undefined],
+        ["multi", v.multi || undefined],
         ["default", v.default],
       ] as [string, HclValue | undefined][],
     })),
@@ -355,7 +360,7 @@ export interface QueryContext {
   /** The step, seconds. */
   step: number;
   /** Variable values; ALL for an "All" choice. */
-  vars: Record<string, string>;
+  vars: Record<string, string | string[]>;
 }
 
 export const ALL = "$__all";
@@ -363,12 +368,26 @@ export const ALL = "$__all";
 const promDuration = (s: number) => (s % 3600 === 0 ? `${s / 3600}h` : s % 60 === 0 ? `${s / 60}m` : `${Math.max(1, Math.round(s))}s`);
 
 /** `$var`, `${var}` and `[[var]]`, as Grafana writes them. */
-function substitute(q: string, vars: Record<string, string>, render: (v: string) => string): string {
-  return q.replace(/\$\{(\w+)(?::\w+)?\}|\[\[(\w+)\]\]|\$(\w+)/g, (m, a, b, c) => {
-    const name = a ?? b ?? c;
-    if (name.startsWith("__") || !(name in vars)) return m;
-    return render(vars[name]);
-  });
+const variableToken = /\$\{\w+(?::\w+)?\}|\[\[\w+(?::\w+)?\]\]|\$\w+/g;
+
+function reference(token: string) {
+  const [name, format] = token.replace(/^\$\{|\}$|^\[\[|\]\]$|^\$/g, "").split(":");
+  return { name, format };
+}
+
+const sqlLiteral = (s: string) => "'" + s.replace(/'/g, "''") + "'";
+const promString = (s: string) => JSON.stringify(s).slice(1, -1);
+const regexLiteral = (s: string) => s.replace(/[.*+?^$\{\}()|[\]\\]/g, "\\$&");
+
+function formatValues(list: string[], format: string) {
+  switch (format) {
+    case "regex": return list.length ? "(" + list.map(regexLiteral).join("|") + ")" : "a^";
+    case "pipe": return list.join("|");
+    case "sqlstring": return list.length ? list.map(sqlLiteral).join(",") : "NULL";
+    case "json": return JSON.stringify(list);
+    case "text": return list.join(" + ");
+    default: return list.join(",");
+  }
 }
 
 /** PromQL with Grafana's macros ($__interval, $__rate_interval, $__range) and variables in it. An "All" reads `.*`. */
@@ -380,7 +399,19 @@ export function expandPromql(q: string, ctx: QueryContext): string {
     .replace(/\$__interval/g, promDuration(ctx.step))
     .replace(/\$__range_s/g, String(range))
     .replace(/\$__range/g, promDuration(range));
-  return substitute(out, ctx.vars, (v) => (v === ALL ? ".*" : v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')));
+  const matcher = new RegExp('(!=|=~|!~|=)(\\s*)"(' + variableToken.source + ')"|(' + variableToken.source + ')', "g");
+  return out.replace(matcher, (original, op, space, matched, bare) => {
+    const { name, format } = reference(matched ?? bare);
+    if (!Object.hasOwn(ctx.vars, name) || name.startsWith("__")) return original;
+    const value = ctx.vars[name];
+    const regex = value === ALL || format === "regex" || format === "pipe" || (!format && Array.isArray(value));
+    const rendered = value === ALL ? ".*" : format || Array.isArray(value)
+      ? formatValues(Array.isArray(value) ? value : [value], format ?? "regex")
+      : value;
+    if (!op) return promString(rendered);
+    const operator = regex && op === "=" ? "=~" : regex && op === "!=" ? "!~" : op;
+    return operator + space + '"' + promString(rendered) + '"';
+  });
 }
 
 /**
@@ -391,7 +422,7 @@ export function expandPromql(q: string, ctx: QueryContext): string {
 export function expandSql(q: string, ctx: QueryContext): string {
   const from = `to_timestamp_millis(${Math.floor(ctx.from)})`;
   const to = `to_timestamp_millis(${Math.ceil(ctx.to)})`;
-  let out = q
+  const out = q
     .replace(/\$__timeFilter\(\s*([^)]+?)\s*\)/g, (_m, col) => `${col} >= ${from} AND ${col} <= ${to}`)
     .replace(/\$__timeFrom\(\)/g, from)
     .replace(/\$__timeTo\(\)/g, to)
@@ -400,20 +431,33 @@ export function expandSql(q: string, ctx: QueryContext): string {
     .replace(/\$__interval/g, `${ctx.step} seconds`)
     .replace(/\$__unixEpochFrom\(\)/g, String(Math.floor(ctx.from / 1000)))
     .replace(/\$__unixEpochTo\(\)/g, String(Math.ceil(ctx.to / 1000)));
-  // A comparison with an "All" variable matches everything.
-  for (const [name, v] of Object.entries(ctx.vars)) {
-    if (v !== ALL) continue;
-    // Whitespace after the value is taken only before a closing parenthesis: a line break after it stays.
-    out = out.replace(new RegExp(`[\\w."]+\\s*(?:=|\\bIN\\b|\\bin\\b)\\s*(?:\\(\\s*)?'?(?:\\$\\{${name}(?::\\w+)?\\}|\\[\\[${name}\\]\\]|\\$${name}\\b)'?(?:\\s*\\))?`, "g"), "TRUE");
-  }
-  return substitute(out, ctx.vars, (v) => (v === ALL ? "" : v.replace(/'/g, "''")));
+  const token = variableToken.source;
+  const argument = "(?:'(?:" + token + ")'|" + token + ")";
+  const predicate = '([\\w."]+)\\s*(?:(<>|!=|=)\\s*(' + argument + ')|\\b(NOT\\s+IN|IN)\\s*\\(\\s*(' + argument + ')\\s*\\))';
+  return out.replace(new RegExp(predicate + "|(" + token + ")", "gi"), (original, column, equality, rhs, membership, member, bare) => {
+    const arg = rhs ?? member ?? bare;
+    const { name, format } = reference(arg.replace(/^'|'$/g, ""));
+    if (!Object.hasOwn(ctx.vars, name) || name.startsWith("__")) return original;
+    const value = ctx.vars[name];
+    if (value === ALL) return column ? "TRUE" : "";
+    if (column && (Array.isArray(value) || format === "sqlstring") && (!format || format === "sqlstring")) {
+      const operator = equality === "!=" || equality === "<>" ? "NOT IN" : membership ?? "IN";
+      if (Array.isArray(value) && !value.length) return /^NOT/i.test(operator) ? "TRUE" : "FALSE";
+      return column + " " + operator + " (" + formatValues(Array.isArray(value) ? value : [value], "sqlstring") + ")";
+    }
+    const rendered = format || Array.isArray(value)
+      ? formatValues(Array.isArray(value) ? value : [value], format ?? "sqlstring")
+      : value;
+    const replacement = format === "sqlstring" || (!format && Array.isArray(value)) ? rendered : rendered.replace(/'/g, "''");
+    return original.replace(variableToken, () => replacement);
+  });
 }
 
 /** The variables a query names, so a panel waits for them. */
 export function variablesIn(q: string): string[] {
   const names = new Set<string>();
-  for (const m of q.matchAll(/\$\{(\w+)(?::\w+)?\}|\[\[(\w+)\]\]|\$(\w+)/g)) {
-    const n = m[1] ?? m[2] ?? m[3];
+  for (const m of q.matchAll(variableToken)) {
+    const { name: n } = reference(m[0]);
     if (!n.startsWith("__")) names.add(n);
   }
   return [...names];
@@ -492,6 +536,7 @@ dashboard "service-overview" {
   refresh    = "30s"
 
   variable "host" {
+    multi = true
     query = "SELECT DISTINCT host FROM host_stats ORDER BY host"
     all   = true
   }

@@ -34,6 +34,7 @@ dashboard "service-overview" {
 
   variable "host" {
     query = "SELECT DISTINCT host FROM host_stats ORDER BY host"   # or values = [...], or promql = "label_values(up, host)"
+    multi = true                  # optionally set default = ["web-1", "web-2"]
     all   = true
   }
 
@@ -64,6 +65,9 @@ dashboard "service-overview" {
 - Several queries in one panel: repeat `query { promql = "…"  legend = "{{label}}" }` blocks.
 - Panel attributes: `title`, `type`, `width`, `height`, `description`, `unit`, `decimals`, `min`, `max`, `stacked`, `thresholds`, `content` (text panels).
 - Macros: SQL takes `$__timeFilter(col)`, `$__timeFrom()`, `$__timeTo()`, `$__timeGroup(col, $__interval)`, `$__interval`; PromQL takes `$__interval`, `$__rate_interval`, `$__range`. Variables read `$name`, `${name}` or `[[name]]`; with **All** chosen, a SQL comparison with the variable drops out and PromQL reads `.*`.
+
+- Create nested folders from **Dashboards → New folder**. New and imported dashboards are saved in the current folder. Use the folder button beside a dashboard to move it. Existing dashboards appear at the root.
+- Set `multi = true` to select several values per variable. SQL turns `host = '$host'` into an `IN` list and PromQL turns `host="$host"` into an escaped regex matcher. Explicit formats include `${host:regex}`, `${host:sqlstring}`, `${host:csv}`, `${host:pipe}`, `${host:json}`, `${host:text}` and `${host:raw}`. Grafana imports preserve multi-select defaults.
 
 **Grafana import** turns a dashboard's JSON model into this HCL: panel types, grid sizes, rows (collapsed ones too), PromQL and SQL targets, legends, units, min/max, thresholds, custom / query / constant variables, time range and refresh. It lists what it couldn't carry over (Loki or Elasticsearch queries, plugin panels, annotations, links).
 

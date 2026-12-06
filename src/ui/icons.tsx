@@ -1,4 +1,5 @@
-import { Canvas, Path2D, token, type Tokens } from "nsh";
+import { Canvas, Image, Path2D, token, type Tokens } from "nsh";
+import brand from "../../assets/grepdash.png";
 
 const rect = (x: number, y: number, w: number, h: number, r = 2) =>
   `M${x + r} ${y}h${w - 2 * r}a${r} ${r} 0 0 1 ${r} ${r}v${h - 2 * r}a${r} ${r} 0 0 1 -${r} ${r}h-${w - 2 * r}a${r} ${r} 0 0 1 -${r} -${r}v-${h - 2 * r}a${r} ${r} 0 0 1 ${r} -${r}z`;
@@ -6,6 +7,8 @@ const circle = (cx: number, cy: number, r: number) => `M${cx - r} ${cy}a${r} ${r
 
 /** Stroke icons on a 24-point grid (lines 1.75 wide, round ends); `fill` ones are filled. */
 const ICONS = {
+  folder: "M3 6h6l2 3h10v11H3z",
+  file: "M5 3h9l5 5v13H5z M14 3v6h5",
   query: "M5 17l5-5-5-5 M12 18h7",
   metrics: "M4 4v16h16 M8 15l3.5-4 3 3L19 8",
   logs: "M8 6h12 M8 12h12 M8 18h8 M4 6h.01 M4 12h.01 M4 18h.01",
@@ -96,21 +99,7 @@ export function Icon(props: { name: IconName; size?: number; color?: ColorToken 
   );
 }
 
-/** GrepDash's mark: a rounded tile in the primary color with three rising bars. */
 export function Logo(props: { size?: number }) {
-  const size = () => props.size ?? 28;
-  return (
-    <Canvas
-      accessible={false}
-      style={{ width: size(), height: size(), flexShrink: 0 }}
-      draw={(cx, s) => {
-        const k = s.width / 24;
-        cx.scale(k, k);
-        cx.fillStyle = token("primary");
-        cx.fill(new Path2D(rect(0, 0, 24, 24, 6)));
-        cx.fillStyle = token("primary-foreground");
-        cx.fill(new Path2D(`${rect(5, 13, 3.5, 6, 1.2)} ${rect(10.25, 9, 3.5, 10, 1.2)} ${rect(15.5, 5, 3.5, 14, 1.2)}`));
-      }}
-    />
-  );
+  const size = props.size ?? 28;
+  return <Image src={brand} accessible={false} style={{ width: size, height: size, borderRadius: size / 5 }} />;
 }

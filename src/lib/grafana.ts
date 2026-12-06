@@ -135,8 +135,8 @@ function variablesOf(list: any[], notes: string[]): Variable[] {
   const out: Variable[] = [];
   for (const v of list) {
     if (!v?.name) continue;
-    const current = typeof v.current?.value === "string" && v.current.value !== "$__all" ? v.current.value : undefined;
-    const base = { name: String(v.name), label: v.label || undefined, all: !!v.includeAll, default: current };
+    const current = v.multi && Array.isArray(v.current?.value) ? v.current.value.map(String) as string[] : typeof v.current?.value === "string" && v.current.value !== "$__all" ? v.current.value : undefined;
+    const base = { name: String(v.name), label: v.label || undefined, all: !!v.includeAll, ...(v.multi ? { multi: true } : {}), default: current };
     if (v.type === "custom") {
       const values = String(v.query ?? "")
         .split(",")
@@ -153,7 +153,7 @@ function variablesOf(list: any[], notes: string[]): Variable[] {
       else if (/select/i.test(q)) out.push({ ...base, query: q.trim() });
       else {
         notes.push(`variable $${v.name}: its query (${String(q).slice(0, 60)}) was kept as a fixed value`);
-        out.push({ ...base, values: current ? [current] : [""] });
+        out.push({ ...base, values: Array.isArray(current) ? current : [current ?? ""] });
       }
     } else if (v.type === "datasource" || v.type === "adhoc") {
       notes.push(`variable $${v.name} (${v.type}) is not needed: GrepDash queries its own connection`);

@@ -7,16 +7,31 @@ export interface SavedDashboard {
   key: string;
   hcl: string;
   updated: number;
+  folder?: string;
 }
 
 export const dashboards = signal<SavedDashboard[]>([]);
 /** The dashboard open on the page, by key; null for the list. */
 export const openDashboard = signal<string | null>(null);
 
+export const folders = signal<string[]>([]);
+export const currentFolder = signal("");
+
+export function createFolder(name: string): string | null {
+  const part = name.trim();
+  if (!part || /[\\/]/.test(part) || part === "." || part === "..") return null;
+  const path = [currentFolder(), part].filter(Boolean).join("/");
+  if (folders().includes(path)) return null;
+  folders.update((paths) => [...paths, path].sort());
+  save("dashboard-folders", folders());
+  return path;
+}
+
 const newKey = () => Math.random().toString(36).slice(2, 10);
 
 export async function loadDashboards() {
   const saved = await load<SavedDashboard[]>("dashboards");
+  folders.set(await load<string[]>("dashboard-folders") ?? []);
   dashboards.set(saved ?? [{ key: "example", hcl: EXAMPLE_DASHBOARD, updated: Date.now() }]);
 }
 
@@ -24,9 +39,9 @@ function persist() {
   save("dashboards", dashboards());
 }
 
-export function saveDashboard(key: string | null, hcl: string): string {
+export function saveDashboard(key: string | null, hcl: string, folder = currentFolder()): string {
   const k = key ?? newKey();
-  const entry = { key: k, hcl, updated: Date.now() };
+  const entry = { key: k, hcl, folder, updated: Date.now() };
   dashboards.update((ds) => (ds.some((d) => d.key === k) ? ds.map((d) => (d.key === k ? entry : d)) : [...ds, entry]));
   persist();
   return k;
