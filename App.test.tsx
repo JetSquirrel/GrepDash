@@ -297,6 +297,117 @@ test("opens pipelines before the first custom pipeline exists", async () => {
   expect(seen.sql.some((q) => q.includes("FROM greptime_private.pipelines"))).toBe(false);
 });
 
+// ---------------------------------------------------------------- Data Tools tasks
+
+const MALFORMED_LOGS = [
+  '{"timestamp": "2026-11-27T08:00:00Z", "level": "info", "service": "api", "message": "ok"}',
+  '{"timestamp": "2026-11-27 25:61", "level": "error", "service": "api", "message": "bad time"}',
+  '{"timestamp": "2026-11-27T08:00:02Z", "level": "warn", "service": "worker", "message": "slow"}',
+].join("\n");
+
+/** Requests that would write records, save a pipeline or create a Flow. */
+const writesOf = (seen: Seen) =>
+  seen.requests.filter((r) => r.method === "POST" && (r.url.includes("/v1/events/logs") || /\/v1\/events\/pipelines\/(?!dryrun)/.test(r.url) || r.url.includes("/influxdb/write")));
+
+const taskStubs = (seen: Seen) =>
+  greptime(seen, {
+    [`POST ${DB}/v1/events/pipelines/import_app_logs*`]: (r: StubRequest) => (seen.requests.push(r), { body: { pipelines: [{ name: "import_app_logs" }] } }),
+    [`POST ${DB}/v1/events/logs*`]: (r: StubRequest) => (seen.requests.push(r), { body: { output: [{ affectedrows: 3 }] } }),
+  });
+
+test("imports JSON logs: corrects a timestamp in place, previews without writing, writes, opens the table", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: taskStubs(seen), ...size });
+  await app.waitFor(CONNECTED);
+  await app.press("id:nav-tasks");
+  await app.press("id:task-import-logs");
+  await app.waitFor("id:step-source");
+  await app.clear("id:source-text");
+  await app.paste("id:source-text", { text: MALFORMED_LOGS });
+  await app.waitFor("id:issue-1-timestamp");
+  expect(app.texts()).toContain('timestamp: "2026-11-27 25:61" is not an RFC 3339 time, such as 2026-01-31T08:00:00Z');
+
+  await app.clear("id:fix-1-timestamp");
+  await app.type("id:fix-1-timestamp", "2026-11-27T08:00:01Z");
+  await app.press("id:fix-apply-1-timestamp");
+  await app.waitUntil(() => !app.shows("id:record-issues"));
+
+  await app.press("id:step-target");
+  await app.clear("id:target-table");
+  await app.type("id:target-table", "app_logs");
+  await app.press("id:task-preview");
+  await app.waitFor("id:import-preview");
+  const dry = seen.requests.find((r) => r.url.includes("/dryrun"))!;
+  const sent = JSON.parse(dry.body!);
+  expect(sent.data_type).toBe("application/x-ndjson");
+  expect(JSON.parse(sent.data.split("\n")[1]).timestamp).toBe("2026-11-27T08:00:01Z");
+  expect(sent.pipeline).toContain("index: timestamp");
+  expect(writesOf(seen).length).toBe(0);
+
+  await app.press("id:import-write");
+  await app.waitFor("id:import-done");
+  const logs = seen.requests.find((r) => r.url.includes("/v1/events/logs"))!;
+  const p = new URL(logs.url).searchParams;
+  expect([p.get("db"), p.get("table"), p.get("pipeline_name")]).toEqual(["public", "app_logs", "import_app_logs"]);
+  expect(logs.body!.split("\n").length).toBe(3);
+  expect(seen.requests.some((r) => r.url.startsWith(`${DB}/v1/events/pipelines/import_app_logs`))).toBe(true);
+
+  await app.press("id:open-target");
+  await app.waitFor("id:table-name");
+  expect(app.texts()).toContain("public.app_logs");
+  expect(app.shows("id:columns")).toBe(true);
+});
+
+test("aggregates over time: previews a bounded query, creates a Flow only when asked", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.waitFor(CONNECTED);
+  await app.press("id:nav-tasks");
+  await app.press("id:task-aggregate");
+  await app.waitUntil(() => app.texts().includes("avg(usage)"));
+  await app.press("id:task-preview");
+  await app.waitFor("id:aggregate-preview");
+  const q = seen.sql.find((s) => s.includes("date_bin"))!;
+  expect(q).toContain(`WHERE "ts" >= now() - '1 hour'::INTERVAL`);
+  expect(q).toContain("LIMIT 200");
+  expect(seen.sql.some((s) => /CREATE FLOW/i.test(s))).toBe(false);
+
+  await app.press("id:aggregate-create-flow");
+  await app.waitFor("id:aggregate-done");
+  const create = seen.sql.find((s) => /CREATE FLOW/i.test(s))!;
+  expect(create.startsWith('CREATE FLOW IF NOT EXISTS "cpu_avg_5m_flow"\nSINK TO "cpu_avg_5m"')).toBe(true);
+  expect(create).toContain('GROUP BY time_window, "host"');
+});
+
+test("browses a table with a filter and continues in SQL", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.waitFor(CONNECTED);
+  await app.press("id:nav-tasks");
+  await app.press("id:task-browse");
+  await app.waitUntil(() => app.texts().includes('SELECT * FROM "app_logs"\nORDER BY "ts" DESC\nLIMIT 100'));
+  await app.press("id:task-preview");
+  await app.waitFor("id:browse-preview");
+  expect(app.texts()).toContain("2 rows");
+  await app.press("id:step-filter");
+  await app.press("id:filter-add");
+  await app.waitUntil(() => app.texts().some((t) => t.includes(`WHERE "level" = ''`)));
+  await app.press("id:browse-sql");
+  await app.waitFor("id:sql-editor");
+  await app.waitUntil(() => seen.sql.some((s) => s.startsWith(`SELECT * FROM "app_logs"\nWHERE "level" = ''`)));
+  expect(writesOf(seen).length).toBe(0);
+});
+
+test("a pipeline's ingest shortcut carries the pipeline over", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.press("id:nav-pipelines");
+  await app.press("label:nginx");
+  await app.waitFor("id:pipeline-yaml");
+  await app.press("id:pipeline-ingest");
+  await app.waitFor("id:logs-body");
+  await app.waitUntil(() => app.texts().includes("nginx"));
+});
+
 test("lists flows", async () => {
   const app = await open("./App.tsx", { network: greptime(), ...size });
   await app.press("id:nav-flows");

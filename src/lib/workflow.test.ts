@@ -1,0 +1,172 @@
+import { expect, test } from "nsh/test";
+import {
+  adaptDraft,
+  aggregateFlowSql,
+  aggregatePreviewSql,
+  browseSql,
+  findStep,
+  importBody,
+  importPipelineYaml,
+  newDraft,
+  parseRecords,
+  parseTime,
+  runImport,
+  setRecordField,
+  sourceFieldOf,
+  updateStep,
+  validateDraft,
+  type Context,
+  type Draft,
+  type Field,
+} from "./workflow";
+
+const REF = { profile: "local", database: "public" };
+const LOGS = [
+  '{"ts": "2026-11-27T08:00:00Z", "level": "info", "service": "api", "latency": 12}',
+  '{"ts": "2026-13-45T08:00:01Z", "level": "error", "service": "api", "latency": 830}',
+].join("\n");
+
+const CPU: Field[] = [
+  { name: "ts", type: "timestamp(3)", semantic: "TIMESTAMP" },
+  { name: "host", type: "string", semantic: "TAG" },
+  { name: "usage", type: "double", semantic: "FIELD" },
+];
+const ctx: Context = {
+  tables: () => ["app_logs", "cpu"],
+  columns: (t) => (t === "cpu" ? CPU : t === "app_logs" ? [{ name: "ts", type: "timestamp(3)", semantic: "TIMESTAMP" }, { name: "message", type: "string", semantic: "FIELD" }] : undefined),
+};
+
+function importDraft(text = LOGS): Draft {
+  const d = newDraft("import-logs", REF, "draft-test");
+  const src = findStep(d, "source")!;
+  const withText = updateStep(d, src.id, { text });
+  return updateStep(withText, findStep(withText, "timestamp")!.id, { field: "ts" });
+}
+
+test("records parse from NDJSON and JSON arrays, numbering the bad ones", () => {
+  expect(parseRecords('{"a":1}\n\nnope\n[1]', "ndjson").errors).toEqual([
+    { record: 1, message: "Not valid JSON" },
+    { record: 2, message: "Not a JSON object" },
+  ]);
+  expect(parseRecords('[{"a":1},{"a":2}]', "json").records.length).toBe(2);
+  expect(parseRecords("", "ndjson")).toEqual({ records: [], errors: [] });
+});
+
+test("times parse by format and name what they expected", () => {
+  expect(parseTime("2026-11-27T08:00:00.250Z", "rfc3339")).toEqual({ ms: Date.UTC(2026, 10, 27, 8, 0, 0, 250) });
+  expect(parseTime("2026-11-27 08:00:00+08:00", "rfc3339")).toEqual({ ms: Date.UTC(2026, 10, 27, 0) });
+  expect("error" in parseTime("2026-02-30T00:00:00Z", "rfc3339")).toBe(true);
+  expect(parseTime(1764230400, "epoch_s")).toEqual({ ms: 1764230400000 });
+  expect(parseTime("1764230400123", "epoch_ms")).toEqual({ ms: 1764230400123 });
+  expect(parseTime("soon", "epoch_ms")).toEqual({ error: '"soon" is not a time in epoch milliseconds' });
+});
+
+test("the import template opens mapped, and a malformed timestamp names its record and field", () => {
+  const d = importDraft();
+  const mapping = findStep(d, "mapping")!.settings.fields;
+  expect(mapping.map((f) => [f.from, f.type, f.role])).toEqual([
+    ["ts", "string", "field"],
+    ["level", "string", "tag"],
+    ["service", "string", "tag"],
+    ["latency", "int64", "field"],
+  ]);
+  expect(validateDraft(d, ctx)).toEqual([]);
+  const run = runImport(d);
+  expect(run.issues.length).toBe(1);
+  expect(run.issues[0].record).toBe(1);
+  expect(run.issues[0].field).toBe("ts");
+  expect(run.issues[0].value).toBe("2026-13-45T08:00:01Z");
+  expect(run.rows[0].ts).toBe("2026-11-27T08:00:00.000Z");
+});
+
+test("a value is corrected in place in the source records", () => {
+  const d = importDraft();
+  const src = findStep(d, "source")!;
+  const fixed = setRecordField(src.settings.text, "ndjson", 1, "ts", "2026-11-27T08:00:01Z");
+  expect(fixed.split("\n")[0]).toBe(LOGS.split("\n")[0]);
+  expect(JSON.parse(fixed.split("\n")[1]).ts).toBe("2026-11-27T08:00:01Z");
+  expect(runImport(updateStep(d, src.id, { text: fixed })).issues).toEqual([]);
+  const arr = setRecordField('[{"a":1},{"a":2}]', "json", 1, "a", 3);
+  expect(JSON.parse(arr)).toEqual([{ a: 1 }, { a: 3 }]);
+});
+
+test("a renamed field's issue points back to the record's own field", () => {
+  let d = importDraft();
+  const m = findStep(d, "mapping")!;
+  d = updateStep(d, m.id, { fields: m.settings.fields.map((f) => (f.from === "ts" ? { ...f, to: "time" } : f)) });
+  d = updateStep(d, findStep(d, "timestamp")!.id, { field: "time" });
+  const issue = runImport(d).issues[0];
+  expect(issue.field).toBe("time");
+  expect(sourceFieldOf(d, issue.step, "time")).toBe("ts");
+});
+
+test("a step moved before the field it needs says which field is missing", () => {
+  let d = importDraft();
+  const m = findStep(d, "mapping")!;
+  d = updateStep(d, m.id, { fields: m.settings.fields.map((f) => (f.from === "ts" ? { ...f, to: "time" } : f)) });
+  d = updateStep(d, findStep(d, "timestamp")!.id, { field: "time" });
+  const [src, map, time, target] = d.steps;
+  const moved = { ...d, steps: [src, time, map, target] };
+  const issues = validateDraft(moved, ctx);
+  expect(issues.some((i) => i.step === time.id && i.field === "time" && i.message === "Parse timestamp needs the field time, which no earlier step provides")).toBe(true);
+  expect(validateDraft({ ...d, steps: [map, src, time, target] }, ctx).some((i) => i.message === "File or pasted records must be the first step")).toBe(true);
+});
+
+test("the generated pipeline renames, types, tags and parses the time index", () => {
+  let d = importDraft();
+  const m = findStep(d, "mapping")!;
+  d = updateStep(d, m.id, { fields: m.settings.fields.map((f) => (f.from === "ts" ? { ...f, to: "time" } : f.from === "latency" ? { ...f, keep: false } : f)) });
+  d = updateStep(d, findStep(d, "timestamp")!.id, { field: "time", format: "epoch_ms" });
+  const yaml = importPipelineYaml(d);
+  expect(yaml).toContain('  - epoch:\n      fields:\n        - "ts"\n      resolution: millisecond');
+  expect(yaml).toContain('  - fields:\n      - "ts, time"\n    type: epoch, ms\n    index: timestamp');
+  expect(yaml).toContain('  - fields:\n      - "service"\n    type: string\n    index: tag');
+  expect(yaml.includes("latency")).toBe(false);
+  expect(yaml.includes(`revision`)).toBe(false);
+  expect(importBody(d).split("\n").length).toBe(2);
+});
+
+test("aggregate defaults come from the tables, preview is bounded, the Flow has no limit", () => {
+  const d = adaptDraft(newDraft("aggregate", REF), ctx);
+  expect(validateDraft(d, ctx)).toEqual([]);
+  expect(findStep(d, "source_table")!.settings.table).toBe("cpu");
+  expect(findStep(d, "group_by")!.settings.columns).toEqual(["host"]);
+  expect(findStep(d, "result_table")!.settings).toEqual({ table: "cpu_avg_5m", flow: "cpu_avg_5m_flow" });
+  const preview = aggregatePreviewSql(d);
+  expect(preview).toContain(`date_bin('5 minutes'::INTERVAL, "ts") AS time_window`);
+  expect(preview).toContain(`WHERE "ts" >= now() - '1 hour'::INTERVAL`);
+  expect(preview).toContain("LIMIT 200");
+  const flow = aggregateFlowSql(d);
+  expect(flow.startsWith('CREATE FLOW IF NOT EXISTS "cpu_avg_5m_flow"\nSINK TO "cpu_avg_5m"')).toBe(true);
+  expect(flow.includes("LIMIT")).toBe(false);
+  expect(flow).toContain('GROUP BY time_window, "host"');
+});
+
+test("grouping chosen by the user stays chosen, even when empty", () => {
+  const d = adaptDraft(newDraft("aggregate", REF), ctx);
+  const g = findStep(d, "group_by")!;
+  const none = updateStep(d, g.id, { columns: [], picked: true }, ctx);
+  expect(findStep(none, "group_by")!.settings.columns).toEqual([]);
+  expect(validateDraft(updateStep(d, findStep(d, "aggregate")!.id, { column: "host" }, ctx), ctx)[0].message).toBe("avg needs a numeric column; host is string");
+});
+
+test("browse reads the chosen columns with filters, newest first", () => {
+  let d = adaptDraft(newDraft("browse", REF), ctx);
+  expect(findStep(d, "table")!.settings.table).toBe("app_logs");
+  expect(browseSql(d, ctx)).toBe('SELECT * FROM "app_logs"\nORDER BY "ts" DESC\nLIMIT 100');
+  d = updateStep(d, findStep(d, "table")!.id, { table: "cpu" }, ctx);
+  d = updateStep(d, findStep(d, "columns")!.id, { columns: ["host", "usage"] }, ctx);
+  d = updateStep(d, findStep(d, "filter")!.id, {
+    conditions: [
+      { id: "a", column: "usage", op: ">", value: "50" },
+      { id: "b", column: "host", op: "contains", value: "web_1'" },
+    ],
+  }, ctx);
+  expect(browseSql(d, ctx)).toBe(`SELECT "host", "usage" FROM "cpu"\nWHERE "usage" > 50 AND "host" LIKE '%web\\_1''%'\nORDER BY "ts" DESC\nLIMIT 100`);
+  expect(validateDraft(updateStep(d, findStep(d, "filter")!.id, { conditions: [{ id: "c", column: "gone", op: "=", value: "" }] }), ctx).some((i) => i.field === "gone")).toBe(true);
+});
+
+test("every change bumps the revision", () => {
+  const d = importDraft();
+  expect(updateStep(d, d.steps[3].id, { table: "x" }).revision).toBe(d.revision + 1);
+});

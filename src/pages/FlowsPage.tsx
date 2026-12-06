@@ -1,7 +1,7 @@
 import { effect, List, Scroll, signal, Text, untracked, View } from "nsh";
 import { errorMessage, listFlows, quoteIdent, sql, type FlowInfo } from "../lib/greptime";
 import { formatAgo, formatDateTime } from "../lib/results";
-import { openInQuery, toast } from "../state/app";
+import { openInQuery, takeIntent, toast } from "../state/app";
 import { connection, dbVersion } from "../state/connection";
 import { confirmDanger } from "../ui/confirm";
 import { Icon } from "../ui/icons";
@@ -27,7 +27,7 @@ export function FlowsPage() {
   const flows = signal<FlowInfo[]>([]);
   const loading = signal(true);
   const error = signal<string | null>(null);
-  const selected = signal<string | null>(null);
+  const selected = signal<string | null>(takeIntent("flow") ?? null);
   const busy = signal(false);
 
   const load = async () => {

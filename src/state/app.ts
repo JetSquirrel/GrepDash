@@ -1,7 +1,7 @@
 import { setColorScheme, signal } from "nsh";
 import { load, save } from "./store";
 
-export type Page = "dashboards" | "metrics" | "logs" | "traces" | "tables" | "ingest" | "pipelines" | "flows" | "settings";
+export type Page = "dashboards" | "metrics" | "logs" | "traces" | "tasks" | "tables" | "ingest" | "pipelines" | "flows" | "settings";
 
 export const page = signal<Page>("dashboards");
 export const tablesView = signal<"browse" | "sql">("browse");
@@ -60,6 +60,9 @@ export interface Intent {
   query?: { sql: string; run: boolean };
   trace?: string;
   logs?: { table: string; where: string };
+  table?: string;
+  pipeline?: string;
+  flow?: string;
 }
 
 export const intent = signal<Intent>({ n: 0 });
@@ -77,6 +80,21 @@ export function openTrace(traceId: string) {
 export function openLogs(table: string, where: string) {
   intent.set({ n: ++intentN, logs: { table, where } });
   page.set("logs");
+}
+/** Opens a table in the table browser of the current connection and database. */
+export function openTable(table: string) {
+  intent.set({ n: ++intentN, table });
+  tablesView.set("browse");
+  page.set("tables");
+}
+/** Opens Ingest's log tab with a pipeline already chosen. */
+export function ingestWithPipeline(pipeline: string) {
+  intent.set({ n: ++intentN, pipeline });
+  page.set("ingest");
+}
+export function openFlow(flow: string) {
+  intent.set({ n: ++intentN, flow });
+  page.set("flows");
 }
 
 const taken = new Set<number>();

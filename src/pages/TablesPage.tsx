@@ -2,7 +2,7 @@ import { Clipboard, computed, effect, List, Scroll, signal, Text, untracked, Vie
 import { DataTable } from "nsh/base";
 import { describe, errorMessage, quoteIdent, showCreate, sql, tables, type ColumnInfo, type Records, type TableInfo } from "../lib/greptime";
 import { formatNumber } from "../lib/results";
-import { openInQuery, openLogs, prefs, tablesView, toast } from "../state/app";
+import { openInQuery, openLogs, prefs, tablesView, takeIntent, toast } from "../state/app";
 import { connection, dbVersion } from "../state/connection";
 import { Icon } from "../ui/icons";
 import { Badge, Button, Card, EmptyState, ErrorBox, Loading, TabBar, TextField } from "../ui/kit";
@@ -41,6 +41,9 @@ function TableBrowser() {
   const tab = signal<Tab>("columns");
   const error = signal<string | null>(null);
   const detailLoading = signal(false);
+  // Another page asked for a table: it opens once the list has loaded.
+  const wanted = takeIntent("table");
+  if (wanted) selected.set(wanted);
 
   const loadTables = async () => {
     loading.set(true);

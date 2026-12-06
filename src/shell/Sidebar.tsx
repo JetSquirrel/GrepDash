@@ -23,6 +23,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
   {
     title: "Data tools",
     items: [
+      { id: "tasks", label: "Start a task", icon: "play" },
       { id: "tables", label: "Tables", icon: "database" },
       { id: "ingest", label: "Ingest", icon: "ingest" },
       { id: "pipelines", label: "Pipelines", icon: "pipeline" },
@@ -36,6 +37,7 @@ export const PAGE_TITLES: Record<Page, string> = {
   metrics: "Metrics",
   logs: "Logs",
   traces: "Traces",
+  tasks: "Start a task",
   tables: "Tables",
   ingest: "Ingest",
   pipelines: "Pipelines",
