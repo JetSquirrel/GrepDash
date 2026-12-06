@@ -63,7 +63,7 @@ test("the example dashboard parses with no errors and survives a round trip", ()
   expect(d.rows.map((x) => x.title)).toEqual(["Golden signals", "Hosts", "Logs"]);
   expect(d.rows[0].panels.map((p) => p.type)).toEqual(["stat", "stat", "stat", "stat", "timeseries", "timeseries"]);
   expect(d.rows[0].panels[5].queries.map((q) => q.legend)).toEqual(["p50", "p99"]);
-  expect(d.variables[0]).toEqual({ name: "host", label: undefined, values: undefined, query: "SELECT DISTINCT host FROM host_stats ORDER BY host", promql: undefined, all: true, default: undefined });
+  expect(d.variables[0]).toEqual({ name: "host", label: undefined, values: undefined, query: "SELECT DISTINCT host FROM host_stats ORDER BY host", promql: undefined, all: true, multi: true, default: undefined });
   const again = parseDashboard(dashboardToHcl(d));
   expect(again.errors).toEqual([]);
   const strip = (x: typeof d) => JSON.parse(JSON.stringify({ ...x, rows: x.rows.map((row) => ({ ...row, panels: row.panels.map((p) => ({ ...p, line: 0 })) })) }));
@@ -113,6 +113,28 @@ test("macros and variables expand for PromQL and SQL", () => {
   expect(expandSql("SELECT * FROM t WHERE name = '$host'", { ...ctx, vars: { host: "o'brien" } })).toBe("SELECT * FROM t WHERE name = 'o''brien'");
   expect(variablesIn("x{a=\"$a\", b=\"${b}\"} [[c]] $__interval")).toEqual(["a", "b", "c"]);
   expect(legendName("{{host}} / {{route}}", { host: "a", route: "/x" }, "f")).toBe("a / /x");
+});
+
+test("multi-value filters quote values and expand independent variables", () => {
+  const ctx = { from: 0, to: 1000, step: 1, vars: { host: ["web.1", "o'brien"], env: "prod", empty: [] } };
+  expect(expandPromql('up{host!="$host",env="[[env]]"}', ctx)).toBe('up{host!~"(web\\\\.1|o\'brien)",env="prod"}');
+  expect(expandSql("host = '$host' AND env = '${env}'", ctx)).toBe("host IN ('web.1','o''brien') AND env = 'prod'");
+  expect(expandSql("host NOT IN (${host:sqlstring})", ctx)).toBe("host NOT IN ('web.1','o''brien')");
+  expect(expandSql("host IN ($empty)", ctx)).toBe("FALSE");
+  expect(expandSql("'${host:csv}'", ctx)).toBe("'web.1,o''brien'");
+  expect(variablesIn("${host:regex} [[env:raw]] $host")).toEqual(["host", "env"]);
+});
+
+test("Grafana multi-select defaults and formatted queries survive an HCL round trip", () => {
+  const doc = { title: "Hosts", templating: { list: [
+    { name: "host", type: "custom", query: "a,b,c", multi: true, current: { value: ["a", "b"] } },
+  ] }, panels: [{ type: "timeseries", title: "Up", targets: [{ expr: 'up{host=~"${host:regex}"}' }] }] };
+  const imported = importGrafana(JSON.stringify(doc)).dashboard;
+  const read = parseDashboard(dashboardToHcl(imported));
+  expect(read.errors).toEqual([]);
+  expect(read.dashboard!.variables[0].multi).toBe(true);
+  expect(read.dashboard!.variables[0].default).toEqual(["a", "b"]);
+  expect(read.dashboard!.rows[0].panels[0].queries[0].promql).toBe(doc.panels[0].targets[0].expr);
 });
 
 const GRAFANA = JSON.stringify({

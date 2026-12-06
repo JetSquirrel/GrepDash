@@ -12,6 +12,7 @@ const S = "String";
 /** What the fake answers SQL with: the first pattern that matches the statement. */
 const SQL_ROUTES: [RegExp, (q: string) => unknown][] = [
   [/^SELECT version\(\)/i, () => records([["v", S]], [["1.3.1"]])],
+  [/^SELECT DISTINCT host FROM host_stats/i, () => records([["host", S]], [["web-1"], ["web-2"]])],
   [/^SHOW DATABASES/i, () => records([["Database", S]], [["public"], ["information_schema"]])],
   [/table_schema = 'greptime_private' AND table_name = 'pipelines'/i, () => records([["table_name", S]], [["pipelines"]])],
   [/^EXPLAIN ANALYZE/i, () => records([["stage", "UInt32"], ["node", "UInt32"], ["plan", S]], [[0, 0, "CooperativeExec metrics=[output_rows: 1]"]])],
@@ -354,6 +355,41 @@ test("shows the example dashboard's panels with data", async () => {
   await app.waitFor("id:chart-traffic");
   await app.press("id:row-Hosts");
   await app.waitUntil(() => !app.shows("id:panel-cpu"));
+});
+
+test("selects two hosts and refreshes dashboard SQL and PromQL filters", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.press("id:nav-dashboards");
+  await app.press("id:dash-example");
+  await app.waitFor("id:chart-traffic");
+  await app.press("id:var-host");
+  await app.press("id:menu-web-1");
+  await app.press("id:var-host");
+  await app.press("id:menu-web-2");
+  await app.waitUntil(() => seen.sql.some((q) => q.includes("host IN ('web-1','web-2')")));
+  await app.waitUntil(() => seen.requests.some((r) => new URL(r.url).searchParams.get("query")?.includes('host=~"(web-1|web-2)"') === true));
+});
+
+test("moves a legacy dashboard into a nested folder", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.press("id:nav-dashboards");
+  for (const folder of ["Ops", "Hosts"]) {
+    await app.press("id:folder-new");
+    await app.type("id:folder-name", folder);
+    await app.press("id:folder-create");
+  }
+  await app.press("id:folder-up");
+  await app.press("id:folder-up");
+  await app.press("id:move-example");
+  await app.press("id:menu-/Ops/Hosts");
+  await app.waitUntil(() => !app.shows("id:dash-example"));
+  await app.press("id:folder-Ops");
+  await app.press("id:folder-Ops/Hosts");
+  await app.press("id:dash-example");
+  await app.waitFor("id:dashboard-title");
+  expect(JSON.parse(app.storage()["grepdash.dashboards"])[0].folder).toBe("Ops/Hosts");
+  expect(JSON.parse(app.storage()["grepdash.dashboard-folders"])).toEqual(["Ops", "Ops/Hosts"]);
 });
 
 test("adds a panel in the HCL editor and saves the dashboard", async () => {

@@ -8,10 +8,10 @@ import { errorMessage, promLabelValues, sqlRows } from "../../lib/greptime";
 import { formatAgo } from "../../lib/results";
 import { toast } from "../../state/app";
 import { connection } from "../../state/connection";
-import { dashboards, deleteDashboard, saveDashboard, summary } from "../../state/dashboards";
+import { createFolder, currentFolder, folders, dashboards, deleteDashboard, saveDashboard, summary } from "../../state/dashboards";
 import { confirmDanger } from "../../ui/confirm";
 import { Icon } from "../../ui/icons";
-import { Badge, Button, Dropdown, EmptyState, TextArea } from "../../ui/kit";
+import { Button, Dropdown, EmptyState, TextArea, TextField } from "../../ui/kit";
 import { REFRESH, rangeSeconds, RefreshPicker, TimeRangePicker } from "../../ui/TimeRange";
 import { stepFor } from "../MetricsPage";
 import { PanelView } from "./panels";
@@ -52,25 +52,46 @@ async function variableChoices(v: Variable, from: number, to: number): Promise<s
   return [];
 }
 
+function MultiVariable(props: { variable: Variable; choices: string[]; value: string | string[]; onChange: (v: string | string[]) => void }) {
+  const selected = () => Array.isArray(props.value) ? props.value : [];
+  const items = () => [
+    ...(props.variable.all ? [{ id: ALL, label: "All", checked: props.value === ALL }] : []),
+    ...props.choices.map((id) => ({ id, label: id, checked: selected().includes(id), disabled: selected().length === 1 && selected()[0] === id })),
+  ];
+  function toggle(id: string) {
+    if (id === ALL) return props.onChange(ALL);
+    props.onChange(selected().includes(id) ? selected().filter((s) => s !== id) : [...selected(), id]);
+  }
+  return <PopMenu items={items()} testID={`var-${props.variable.name}`} accessibilityLabel={props.variable.label ?? props.variable.name} onSelect={(e) => toggle(e.id)}>
+    <View class="flex-row items-center rounded-md border border-input px-2" style={{ gap: 6, height: 32, maxWidth: 180 }}>
+      <Text class="text-sm text-foreground" style={{ flexShrink: 1, numberOfLines: 1 }}>{props.value === ALL ? "All" : selected().join(", ") || "Select values"}</Text>
+      <Icon name="chevronDown" size={12} />
+    </View>
+  </PopMenu>;
+}
+
 /** A dashboard drawn: its variables and time controls, then its rows of panels. */
 function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; compact?: boolean }) {
   const range = signal(props.dashboard.timeRange);
   const refresh = signal(props.dashboard.refresh);
   const tick = signal(0);
   const choices = signal<Record<string, string[]>>({});
-  const values = signal<Record<string, string>>({});
+  const values = signal<QueryContext["vars"]>({});
+  let generation = 0;
+  cleanup(() => { generation++; });
   const collapsed = signal<Record<string, boolean>>(Object.fromEntries(props.dashboard.rows.map((r) => [r.title, r.collapsed])));
   const sync = createChartSync();
 
   // The variables' choices, then each one's starting value.
   effect(() => {
     const d = props.dashboard;
+    const request = ++generation;
     connection();
     untracked(async () => {
       const to = Date.now();
       const from = to - rangeSeconds(range()) * 1000;
       const c: Record<string, string[]> = {};
-      const v: Record<string, string> = {};
+      const v: QueryContext["vars"] = {};
       for (const x of d.variables) {
         try {
           c[x.name] = await variableChoices(x, from, to);
@@ -78,9 +99,15 @@ function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; c
           c[x.name] = [];
           toast(`Variable $${x.name}`, "error", errorMessage(e));
         }
-        const keep = values()[x.name];
-        v[x.name] = keep && (keep === ALL || c[x.name].includes(keep)) ? keep : (x.default ?? (x.all ? ALL : (c[x.name][0] ?? "")));
+        if (request !== generation) return;
+        c[x.name] = [...new Set(c[x.name])];
+        const previous = values()[x.name] ?? x.default;
+        const selected = (Array.isArray(previous) ? previous : [previous]).filter((s): s is string => s !== undefined && c[x.name].includes(s));
+        if (x.all && (previous === ALL || Array.isArray(previous) && previous.includes(ALL))) v[x.name] = ALL;
+        else if (selected.length) v[x.name] = x.multi ? selected : selected[0];
+        else v[x.name] = x.all ? ALL : x.multi ? c[x.name].slice(0, 1) : c[x.name][0] ?? "";
       }
+      if (request !== generation) return;
       choices.set(c);
       values.set(v);
     });
@@ -117,13 +144,14 @@ function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; c
           {(v) => (
             <View class="flex-row items-center" style={{ gap: 6 }}>
               <Text class="font-mono text-xs text-muted-foreground">{v().label ?? `$${v().name}`}</Text>
-              <Dropdown
-                value={values()[v().name] ?? null}
+              {v().multi ? <MultiVariable variable={v()} choices={choices()[v().name] ?? []} value={values()[v().name] ?? []}
+                onChange={(selection) => values.set({ ...values(), [v().name]: selection })} /> : <Dropdown
+                value={String(values()[v().name] ?? "")}
                 items={[...(v().all ? [{ value: ALL, title: "All" }] : []), ...(choices()[v().name] ?? []).map((c) => ({ value: c, title: c }))]}
                 onChange={(x) => x !== null && values.set({ ...values(), [v().name]: x })}
                 width={150}
                 testID={`var-${v().name}`}
-              />
+              />}
             </View>
           )}
         </Each>
@@ -172,53 +200,53 @@ function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; c
 }
 
 function ListView() {
-  const items = computed(() => dashboards().map((d) => ({ ...d, ...summary(d) })));
+  const adding = signal(false);
+  const name = signal("");
+  const add = () => {
+    const path = createFolder(name());
+    if (!path) return toast("Choose a unique folder name without slashes", "error");
+    currentFolder.set(path);
+    adding.set(false);
+    name.set("");
+  };
+  const files = computed(() => dashboards().filter((d) => (d.folder ?? "") === currentFolder()).map((d) => ({ ...d, ...summary(d) })));
+  const children = computed(() => folders().filter((path) => path.split("/").slice(0, -1).join("/") === currentFolder()));
   return (
-    <View style={{ flex: 1, padding: 16, gap: 14 }}>
+    <View style={{ flex: 1, padding: 16, gap: 12 }}>
       <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
-        <Text class="text-sm text-muted-foreground" style={{ flex: 1 }}>
-          {`${items().length} dashboards`}
-        </Text>
-        <Button label={phoneLayout() ? "Import Grafana" : "Import Grafana JSON"} icon="download" variant="outline" onPress={() => mode.set({ kind: "import" })} testID="dash-import" />
+        {currentFolder() ? <Button icon="chevronLeft" hint="Parent folder" onPress={() => currentFolder.set(currentFolder().split("/").slice(0, -1).join("/"))} testID="folder-up" /> : null}
+        <Text class="text-sm font-medium text-foreground" style={{ flex: 1 }}>{["Dashboards", currentFolder()].filter(Boolean).join(" / ")}</Text>
+        <Button label="New folder" icon="folder" onPress={() => adding.set(!adding())} testID="folder-new" />
+        <Button label="Import Grafana" icon="download" onPress={() => mode.set({ kind: "import" })} testID="dash-import" />
         <Button label="New" icon="plus" variant="primary" onPress={() => mode.set({ kind: "edit", key: null })} testID="dash-new" />
       </View>
-      {items().length ? (
-        <Scroll style={{ flex: 1 }}>
-          <View class="flex-row flex-wrap" style={{ marginHorizontal: -6 }}>
-            <Each of={items()} key={(d) => d.key}>
-              {(d) => (
-                <View style={{ width: phoneLayout() ? "100%" : "33.33%", minWidth: phoneLayout() ? 0 : 260, padding: 6 }}>
-                  <View
-                    role="button"
-                    accessibilityLabel={d().title}
-                    onPress={() => mode.set({ kind: "view", key: d().key })}
-                    class="rounded-lg border border-border bg-card p-4 hover:border-primary"
-                    style={{ gap: 6, height: 118 }}
-                    testID={`dash-${d().key}`}
-                  >
-                    <View class="flex-row items-center" style={{ gap: 8 }}>
-                      <Icon name="chart" size={16} color={d().ok ? "primary" : "destructive"} />
-                      <Text class="text-sm font-semibold text-foreground" style={{ flex: 1, numberOfLines: 1 }}>
-                        {d().title}
-                      </Text>
-                    </View>
-                    <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2, flex: 1 }}>
-                      {d().description ?? `${d().panels} panels`}
-                    </Text>
-                    <View class="flex-row items-center" style={{ gap: 6 }}>
-                      <Each of={d().tags.slice(0, 3)}>{(t) => <Badge label={t()} />}</Each>
-                      <View style={{ flex: 1 }} />
-                      <Text class="text-xs text-muted-foreground">{`${d().panels} panels · ${formatAgo(d().updated)}`}</Text>
-                    </View>
-                  </View>
-                </View>
-              )}
-            </Each>
+      {adding() ? <View class="flex-row items-center" style={{ gap: 8 }}>
+        <TextField value={name()} onChange={(v) => name.set(v)} placeholder="Folder name" onSubmit={add} testID="folder-name" />
+        <Button label="Create" onPress={add} testID="folder-create" />
+      </View> : null}
+      <Scroll style={{ flex: 1 }}>
+        <Each of={children()} key={(path) => path}>{(path) =>
+          <View role="button" accessibilityLabel={path()} testID={`folder-${path()}`} onPress={() => currentFolder.set(path())} class="flex-row items-center border-b border-border p-3 hover:bg-accent" style={{ gap: 10 }}>
+            <Icon name="folder" color="primary" /><Text class="text-sm font-medium text-foreground">{path().split("/").pop()}</Text>
           </View>
-        </Scroll>
-      ) : (
-        <EmptyState icon="chart" title="No dashboards" hint="Write one in HCL, or import a Grafana dashboard's JSON." action={<Button label="New dashboard" icon="plus" variant="primary" onPress={() => mode.set({ kind: "edit", key: null })} />} />
-      )}
+        }</Each>
+        <Each of={files()} key={(d) => d.key}>{(d) =>
+          <View class="flex-row items-center border-b border-border" style={{ gap: 8 }}>
+            <View role="button" accessibilityLabel={d().title} onPress={() => mode.set({ kind: "view", key: d().key })}
+              class="flex-row items-center p-3 hover:bg-accent" style={{ flex: 1, gap: 10 }} testID={`dash-${d().key}`}>
+              <Icon name="file" color={d().ok ? "primary" : "destructive"} />
+              <View style={{ flex: 1, gap: 3 }}><Text class="text-sm font-medium text-foreground">{d().title}</Text>
+                <Text class="text-xs text-muted-foreground">{[d().description, `${d().panels} panels`, ...d().tags].filter(Boolean).join(" · ")}</Text></View>
+              <Text class="text-xs text-muted-foreground">{formatAgo(d().updated)}</Text>
+            </View>
+            <PopMenu testID={`move-${d().key}`} accessibilityLabel="Move dashboard" items={["", ...folders()].map((path) => ({ id: "/" + path, label: path || "Dashboards", disabled: currentFolder() === path }))}
+              onSelect={(e) => saveDashboard(d().key, d().hcl, e.id.slice(1))}>
+              <View class="rounded-md p-2 hover:bg-accent"><Icon name="folder" /></View>
+            </PopMenu>
+          </View>
+        }</Each>
+        {!files().length && !children().length ? <EmptyState icon="folder" title="Empty folder" hint="Create a dashboard or import Grafana JSON here." /> : null}
+      </Scroll>
     </View>
   );
 }

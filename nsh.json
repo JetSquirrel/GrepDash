@@ -3,6 +3,7 @@
   "id": "com.example.grepdash",
   "version": "0.2.0",
   "build": 2,
+  "icon": "assets/grepdash.png",
   "nsh": ">=0.8.1",
   "web": { "host": "./web-host.js" },
   "window": {
