@@ -4,7 +4,7 @@
   "version": "0.2.0",
   "build": 2,
   "icon": "assets/grepdash.png",
-  "nsh": ">=0.7",
+  "nsh": ">=0.8.1",
   "web": { "host": "./web-host.js" },
   "window": {
     "title": "GrepDash",
@@ -89,6 +89,6 @@
     }
   },
   "dependencies": {
-    "nsh-o11y": "^0.1.0"
+    "nsh-o11y": "^0.2.0"
   }
 }

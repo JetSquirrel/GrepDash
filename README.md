@@ -73,7 +73,8 @@ dashboard "service-overview" {
 
 ## Run
 
-Needs [NSH](https://nsh.dev/docs/getting-started) 0.7+ and Rust (nsh-o11y has a Rust crate; the first build takes a while).
+Needs [NSH](https://nsh.dev/docs/getting-started) 0.8.1+ and Rust to build nsh-o11y 0.2.
+For Web builds, run `rustup target add wasm32-unknown-unknown` and put a WebAssembly-capable `clang` and `llvm-ar` on `PATH`. See the [NSH Web build requirements](https://nsh.dev/docs/web/).
 
 ```sh
 nsh run .                        # desktop, hot reload
@@ -93,6 +94,12 @@ bun scripts/datagen.ts --backfill-minutes 60
 `scripts/datagen.ts` writes an hour of history, then keeps writing every 5 seconds: host metrics (line
 protocol), app logs linked to traces (SQL), and request traces across five services (OTLP protobuf, so
 they land in the real `opentelemetry_traces` schema).
+
+## Desktop releases
+
+[Desktop binaries](.github/workflows/binary-release.yml) builds a Windows x86-64 portable ZIP, a Linux x86-64 tarball, and a macOS Apple Silicon ZIP. Pull requests, pushes to `main`, and manual runs upload the packages as GitHub Actions artifacts. The macOS app is ad hoc signed and has no notarization.
+
+To publish, update `version` and `build` in `nsh.json`, then push the matching `v<version>` tag from that commit on `main` (for example, `v0.2.1`). After the checks and packages succeed, the workflow publishes a GitHub Release with all three binaries and `SHA256SUMS`.
 
 ## GreptimeDB API used
 
