@@ -10,6 +10,10 @@ import {
   browseSql,
   fieldsThrough,
   findStep,
+  insertableModules,
+  insertStep,
+  moveStep,
+  removeStep,
   importBody,
   importPipelineName,
   importPipelineYaml,
@@ -23,6 +27,7 @@ import {
   validateDraft,
   type ConnectionRef,
   type Context,
+  type EditResult,
   type Draft,
   type Field,
   type Issue,
@@ -35,6 +40,7 @@ import { draftFor, drafts, markDraftWritten, putDraft, resetDraft } from "../../
 import { Icon, type IconName } from "../../ui/icons";
 import { Badge, Button, Card, ErrorBox, TextField } from "../../ui/kit";
 import { compactWorkspace, WorkspaceSplit } from "../../ui/layout";
+import { PopMenu } from "../../ui/PopMenu";
 import { ResultTable } from "../../ui/ResultTable";
 import { StepSettings } from "./StepSettings";
 
@@ -42,8 +48,14 @@ import { StepSettings } from "./StepSettings";
 const openTask = signal<TaskId | null>(null);
 
 /** Tables and their columns in the current database: what the table steps choose from. */
-const tableList = signal<string[] | undefined>(undefined);
-const columnMap = signal<Map<string, Field[]> | undefined>(undefined);
+const schema = signal<{ connection: Connection; tables: string[]; columns: Map<string, Field[]> } | undefined>(undefined);
+const activeSchema = computed(() => {
+  const current = schema();
+  return current?.connection === connection() ? current : undefined;
+});
+const tableList = () => activeSchema()?.tables;
+const columnMap = () => activeSchema()?.columns;
+let schemaRequest = 0;
 
 const ctx: Context = {
   tables: () => tableList(),
@@ -51,14 +63,13 @@ const ctx: Context = {
 };
 
 async function loadSchema(c: Connection) {
-  tableList.set(undefined);
-  columnMap.set(undefined);
+  const request = ++schemaRequest;
+  schema.set(undefined);
   const [ts, cols] = await Promise.allSettled([tables(c, c.database), allColumns(c, c.database)]);
-  if (ts.status === "fulfilled") tableList.set(ts.value.map((t) => t.name));
-  else tableList.set([]);
-  const m = new Map<string, Field[]>();
-  if (cols.status === "fulfilled") for (const [t, cs] of cols.value) m.set(t, cs.map((x) => ({ name: x.name, type: x.type, semantic: (x.semantic.toUpperCase() || undefined) as Field["semantic"] })));
-  columnMap.set(m);
+  if (request !== schemaRequest || c !== connection()) return;
+  const columns = new Map<string, Field[]>();
+  if (cols.status === "fulfilled") for (const [t, cs] of cols.value) columns.set(t, cs.map((x) => ({ name: x.name, type: x.type, semantic: (x.semantic.toUpperCase() || undefined) as Field["semantic"] })));
+  schema.set({ connection: c, tables: ts.status === "fulfilled" ? ts.value.map((t) => t.name) : [], columns });
 }
 
 /** The connection a draft names: its profile's credentials with the draft's database. */
@@ -146,6 +157,35 @@ function TaskView(props: { task: TaskId }) {
   const change = (stepId: string, patch: object) => putDraft(updateStep(draft(), stepId, patch, ctx));
   const upstreamOf = (id: string) => through()[draft().steps.findIndex((s) => s.id === id)] ?? [];
 
+  // Editing the sequence: a rejected edit leaves the steps as they were and says why.
+  const editError = signal<string | null>(null);
+  const dragging = signal<string | null>(null);
+  const rows = new Map<string, { y: number; height: number }>();
+  const apply = (r: EditResult, inserted?: ModuleKind) => {
+    if (!r.ok) return editError.set(r.message);
+    editError.set(null);
+    putDraft(r.draft);
+    const added = inserted && r.draft.steps.find((s) => s.module === inserted);
+    if (added) selected.set({ id: added.id, module: added.module });
+  };
+  const move = (id: string, to: number) => apply(moveStep(draft(), id, to, ctx));
+  const remove = (id: string) => {
+    const r = removeStep(draft(), id, ctx);
+    apply(r);
+    if (r.ok && selected()?.id === id) selected.set({ id: r.draft.steps[0].id, module: r.draft.steps[0].module });
+  };
+  /** A drag ends: the step goes where its middle landed among the others. */
+  const drop = (id: string, dy: number) => {
+    const at = rows.get(id);
+    if (!at || Math.abs(dy) < 8) return;
+    const middle = at.y + at.height / 2 + dy;
+    const to = draft().steps.filter((s) => s.id !== id && (() => {
+      const b = rows.get(s.id);
+      return !!b && b.y + b.height / 2 < middle;
+    })()).length;
+    move(id, to);
+  };
+
   const steps = () => (
     <View class="bg-background" style={{ flex: 1, padding: 10, gap: 8 }}>
       <View class="flex-row items-center" style={{ gap: 6 }}>
@@ -168,28 +208,78 @@ function TaskView(props: { task: TaskId }) {
       <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
         {`${profiles().find((p) => p.id === draft().connection.profile)?.name ?? "?"} · ${draft().connection.database} · revision ${draft().revision}`}
       </Text>
+      {editError() ? (
+        <View class="flex-row rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1.5" style={{ gap: 6, alignItems: "flex-start" }} testID="edit-error">
+          <Icon name="alert" size={14} color="destructive" />
+          <Text class="text-xs text-destructive" style={{ flex: 1 }}>
+            {editError()!}
+          </Text>
+          <Button icon="x" size="sm" variant="ghost" hint="Dismiss" onPress={() => editError.set(null)} />
+        </View>
+      ) : null}
       <Scroll style={{ flex: 1 }} contentStyle={{ gap: 0, paddingBottom: 8 }} testID="task-steps">
         <Each of={draft().steps} key={(s) => s.id}>
           {(s, i) => {
             const def = () => moduleDef(s().module);
             const count = () => issues().filter((x) => x.step === s().id).length;
             const active = () => selected()?.id === s().id;
+            const movable = () => !def().position;
+            const inserts = () => insertableModules(draft(), i());
             return (
-              <View>
+              <View onLayout={(e) => rows.set(s().id, { y: e.bounds.origin.y, height: e.bounds.size.height })}>
                 {i() > 0 ? (
-                  <View style={{ height: 18, alignItems: "center", justifyContent: "center", width: 40 }}>
-                    <View class="bg-border" style={{ width: 2, flex: 1 }} />
+                  <View class="flex-row items-center" style={{ height: 24 }}>
+                    <View style={{ width: 40, alignItems: "center", alignSelf: "stretch" }}>
+                      <View class="bg-border" style={{ width: 2, flex: 1 }} />
+                    </View>
+                    {inserts().length ? (
+                      <PopMenu
+                        testID={`insert-${i()}`}
+                        accessibilityLabel={`Insert a step before ${def().title}`}
+                        items={inserts().map((m) => ({ id: m.kind, label: m.title }))}
+                        onSelect={({ id }) => apply(insertStep(draft(), id as ModuleKind, i(), ctx), id as ModuleKind)}
+                      >
+                        <View class="flex-row items-center rounded-full border border-dashed border-border px-2 hover:border-primary hover:bg-accent" style={{ gap: 4, height: 20 }}>
+                          <Icon name="plus" size={11} />
+                          <Text class="text-xs text-muted-foreground" style={{ fontSize: 10.5 }}>Insert</Text>
+                        </View>
+                      </PopMenu>
+                    ) : null}
                   </View>
                 ) : null}
                 <View
                   role="button"
                   testID={`step-${s().module}`}
                   accessibilityLabel={`${i() + 1}. ${def().title}`}
+                  accessibilityHint={movable() ? "Alt+Up and Alt+Down move this step" : undefined}
                   accessibilityState={{ selected: active() }}
+                  accessibilityActions={movable() ? [{ name: "moveUp", label: "Move up" }, { name: "moveDown", label: "Move down" }] : undefined}
+                  onAccessibilityAction={(e) => (e.actionName === "moveUp" ? move(s().id, i() - 1) : e.actionName === "moveDown" ? move(s().id, i() + 1) : undefined)}
+                  onKeyDown={(e) => {
+                    if (!movable() || !e.modifiers.alt) return;
+                    if (e.key === "ArrowUp") move(s().id, i() - 1);
+                    if (e.key === "ArrowDown") move(s().id, i() + 1);
+                  }}
                   onPress={() => selected.set({ id: s().id, module: s().module })}
-                  class={`flex-row items-center rounded-lg border px-2.5 py-2 ${active() ? "border-primary bg-accent" : "border-border bg-card hover:bg-accent/50"}`}
-                  style={{ gap: 10 }}
+                  class={`flex-row items-center rounded-lg border px-2 py-2 ${dragging() === s().id ? "border-primary bg-accent opacity-70" : active() ? "border-primary bg-accent" : "border-border bg-card hover:bg-accent/50"}`}
+                  style={{ gap: 8 }}
                 >
+                  {movable() ? (
+                    <View
+                      testID={`drag-${s().module}`}
+                      accessibilityLabel={`Drag ${def().title}`}
+                      onPanStart={() => dragging.set(s().id)}
+                      onPanEnd={(e) => {
+                        dragging.set(null);
+                        if (!e.cancelled) drop(s().id, e.translation.y);
+                      }}
+                      style={{ width: 14, alignItems: "center", alignSelf: "stretch", justifyContent: "center" }}
+                    >
+                      <Icon name="grip" size={14} />
+                    </View>
+                  ) : (
+                    <View style={{ width: 14 }} />
+                  )}
                   <View class={`rounded-full ${count() ? "bg-destructive/15" : "bg-muted"}`} style={{ width: 20, height: 20, alignItems: "center", justifyContent: "center" }}>
                     {count() ? <Icon name="alert" size={13} color="destructive" /> : <Text class="text-xs font-medium text-muted-foreground">{String(i() + 1)}</Text>}
                   </View>
@@ -202,6 +292,13 @@ function TaskView(props: { task: TaskId }) {
                     </Text>
                   </View>
                   {count() ? <Badge label={String(count())} tone="danger" testID={`step-issues-${s().module}`} /> : null}
+                  {active() && movable() ? (
+                    <View class="flex-row" style={{ gap: 0 }}>
+                      <Button icon="chevronUp" size="sm" variant="ghost" hint="Move up (Alt+Up)" onPress={() => move(s().id, i() - 1)} testID={`move-up-${s().module}`} />
+                      <Button icon="chevronDown" size="sm" variant="ghost" hint="Move down (Alt+Down)" onPress={() => move(s().id, i() + 1)} testID={`move-down-${s().module}`} />
+                    </View>
+                  ) : null}
+                  {active() && !def().required ? <Button icon="trash" size="sm" variant="ghost" hint="Remove this step" onPress={() => remove(s().id)} testID={`remove-${s().module}`} /> : null}
                 </View>
               </View>
             );
@@ -228,7 +325,7 @@ function TaskView(props: { task: TaskId }) {
         <View style={{ flex: 1, padding: compactWorkspace() ? 8 : 12, paddingBottom: 0 }}>
           <Card style={{ flex: 1 }} padded={false}>
             {selected() ? (
-              <StepSettings step={selected()!} draft={draft} upstream={() => upstreamOf(selected()!.id)} tables={() => tableList() ?? []} issues={issues} change={change} />
+              <StepSettings step={selected()!} draft={draft} upstream={() => upstreamOf(selected()!.id)} tables={() => tableList() ?? []} issues={issues} change={change} footer={<StepSample step={selected()!} draft={draft} through={through} stages={() => importRun()?.stages} issues={issues} />} />
             ) : null}
           </Card>
         </View>
@@ -593,6 +690,70 @@ function BrowseRun(props: { draft: () => Draft; issues: () => Issue[] }) {
             <Text class="text-xs text-muted-foreground">No rows shown yet.</Text>
           </View>
         )}
+      </View>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------- a step's sample input and output
+
+const SAMPLE_ROWS = 3;
+
+/**
+ * What goes into the selected step and what comes out: sample records for an import (its failing ones
+ * marked), the columns for a query task. It follows every edit, upstream ones included.
+ */
+function StepSample(props: { step: { id: string; module: ModuleKind }; draft: () => Draft; through: () => Field[][]; stages: () => Record<string, unknown>[][] | undefined; issues: () => Issue[] }) {
+  const index = () => props.draft().steps.findIndex((s) => s.id === props.step.id);
+  const failing = (record: number) => props.issues().find((i) => i.step === props.step.id && i.record === record);
+  const records = (side: "in" | "out") => {
+    const st = props.stages();
+    const i = index();
+    if (!st || i < 0) return null;
+    const list = side === "in" ? (i > 0 ? st[i - 1] : null) : st[i];
+    return list ? list.slice(0, SAMPLE_ROWS).map((r, n) => ({ n, text: JSON.stringify(r), issue: side === "out" ? failing(n)?.message : undefined })) : null;
+  };
+  const fields = (side: "in" | "out") => props.through()[Math.max(0, index()) + (side === "in" ? 0 : 1)] ?? [];
+
+  const column = (side: "in" | "out") => (
+    <View style={{ flex: 1, minWidth: 0, gap: 4 }} testID={`sample-${side}`}>
+      <Text class="text-xs font-medium text-muted-foreground">{side === "in" ? "Input" : "Output"}</Text>
+      <View class="rounded-md border border-border bg-muted/40" style={{ padding: 8, gap: 4, minHeight: 48 }}>
+        {props.stages() ? (
+          records(side) ? (
+            <Each of={records(side)!}>
+              {(r) => (
+                <View style={{ gap: 1 }}>
+                  <View class="flex-row" style={{ gap: 6 }}>
+                    <Text class="font-mono text-xs text-muted-foreground" style={{ width: 14 }}>{String(r().n + 1)}</Text>
+                    <Text class={`font-mono text-xs ${r().issue ? "text-destructive" : "text-foreground"}`} style={{ flex: 1, minWidth: 0, numberOfLines: 1, userSelect: "text" }}>
+                      {r().text}
+                    </Text>
+                  </View>
+                  {r().issue ? <Text class="text-xs text-destructive" style={{ fontSize: 10.5 }}>{`↳ ${r().issue}`}</Text> : null}
+                </View>
+              )}
+            </Each>
+          ) : (
+            <Text class="text-xs text-muted-foreground">{side === "in" ? "The pasted text" : "No records"}</Text>
+          )
+        ) : fields(side).length ? (
+          <Text class="font-mono text-xs text-foreground" style={{ userSelect: "text" }}>
+            {fields(side).map((f) => `${f.name}  ${f.type}${f.semantic && f.semantic !== "FIELD" ? `  ${f.semantic.toLowerCase()}` : ""}`).join("\n")}
+          </Text>
+        ) : (
+          <Text class="text-xs text-muted-foreground">{index() === 0 && side === "in" ? "Nothing: this step starts the task" : "No columns yet"}</Text>
+        )}
+      </View>
+    </View>
+  );
+
+  return (
+    <View style={{ gap: 6, marginTop: 4 }} testID="step-sample">
+      <Text class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{props.stages() ? `Sample: first ${SAMPLE_ROWS} records` : "Columns"}</Text>
+      <View style={{ flexDirection: compactWorkspace() ? "column" : "row", gap: 8 }}>
+        {column("in")}
+        {column("out")}
       </View>
     </View>
   );

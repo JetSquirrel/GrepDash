@@ -1,4 +1,4 @@
-import { Picker, Scroll, Text, View } from "nsh";
+import { Picker, Scroll, Text, View, type JSX } from "nsh";
 import { errorMessage } from "../../lib/greptime";
 import {
   importPipelineName,
@@ -36,7 +36,7 @@ export interface StepEditor<K extends ModuleKind> {
 }
 
 /** Settings for the step a user selected. Shared by the task templates and the step editor. */
-export function StepSettings(props: { step: { id: string; module: ModuleKind }; draft: () => Draft; upstream: () => Field[]; tables: () => string[]; issues: () => Issue[]; change: (stepId: string, patch: object) => void }) {
+export function StepSettings(props: { step: { id: string; module: ModuleKind }; draft: () => Draft; upstream: () => Field[]; tables: () => string[]; issues: () => Issue[]; change: (stepId: string, patch: object) => void; footer?: JSX.Element }) {
   const step = () => props.draft().steps.find((s) => s.id === props.step.id) as Step | undefined;
   const editor = <K extends ModuleKind>(): StepEditor<K> => ({
     settings: () => (step()?.settings ?? moduleDef(props.step.module).defaults()) as Settings[K],
@@ -108,6 +108,7 @@ export function StepSettings(props: { step: { id: string; module: ModuleKind }; 
           </Each>
         </View>
       ) : null}
+      {props.footer ?? null}
     </Scroll>
   );
 }
