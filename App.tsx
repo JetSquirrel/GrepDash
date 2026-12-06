@@ -7,6 +7,7 @@ import { MetricsPage } from "./src/pages/MetricsPage";
 import { PipelinesPage } from "./src/pages/PipelinesPage";
 import { SettingsPage } from "./src/pages/SettingsPage";
 import { TablesPage } from "./src/pages/TablesPage";
+import { TasksPage } from "./src/pages/tasks/TasksPage";
 import { TracesPage } from "./src/pages/TracesPage";
 import { MobileNav, Sidebar } from "./src/shell/Sidebar";
 import { Toasts } from "./src/shell/Toasts";
@@ -14,6 +15,7 @@ import { TopBar } from "./src/shell/TopBar";
 import { loadPrefs, page } from "./src/state/app";
 import { checkConnection, loadConnections } from "./src/state/connection";
 import { loadDashboards } from "./src/state/dashboards";
+import { loadDrafts } from "./src/state/drafts";
 import { loadQueries } from "./src/state/queries";
 import { Loading } from "./src/ui/kit";
 import { phoneLayout } from "./src/ui/layout";
@@ -28,6 +30,8 @@ function renderPage() {
       return <LogsPage />;
     case "traces":
       return <TracesPage />;
+    case "tasks":
+      return <TasksPage />;
     case "tables":
       return <TablesPage />;
     case "ingest":
@@ -43,7 +47,7 @@ function renderPage() {
 
 function App() {
   const ready = signal(false);
-  Promise.all([loadPrefs(), loadConnections(), loadQueries(), loadDashboards()]).then(() => {
+  Promise.all([loadPrefs(), loadConnections(), loadQueries(), loadDashboards(), loadDrafts()]).then(() => {
     ready.set(true);
     void checkConnection();
   });

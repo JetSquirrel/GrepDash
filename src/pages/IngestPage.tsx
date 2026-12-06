@@ -1,6 +1,6 @@
 import { effect, Picker, signal, Text, untracked, View } from "nsh";
 import { BUILTIN_PIPELINES, errorMessage, influxWrite, ingestLogs, listPipelines, type Precision } from "../lib/greptime";
-import { openInQuery, toast } from "../state/app";
+import { openInQuery, takeIntent, toast } from "../state/app";
 import { compactWorkspace } from "../ui/layout";
 import { connection, dbVersion } from "../state/connection";
 import { Icon } from "../ui/icons";
@@ -44,7 +44,9 @@ const pipeline = signal<string | null>("greptime_identity");
 const format = signal<keyof typeof CONTENT_TYPES>("ndjson");
 
 export function IngestPage() {
-  const tab = signal<"influx" | "logs">("influx");
+  const asked = takeIntent("pipeline");
+  if (asked) pipeline.set(asked);
+  const tab = signal<"influx" | "logs">(asked ? "logs" : "influx");
   const busy = signal(false);
   const error = signal<string | null>(null);
   const done = signal<string | null>(null);

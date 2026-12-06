@@ -2,7 +2,7 @@ import { computed, effect, List, signal, Text, untracked, View } from "nsh";
 import { Editor, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { BUILTIN_PIPELINES, deletePipeline, dryRunPipeline, errorMessage, getPipeline, listPipelines, savePipeline, type DryRunResult, type Pipeline } from "../lib/greptime";
 import { formatAgo } from "../lib/results";
-import { page, toast } from "../state/app";
+import { ingestWithPipeline, toast } from "../state/app";
 import { connection, dbVersion } from "../state/connection";
 import { confirmDanger } from "../ui/confirm";
 import { Icon } from "../ui/icons";
@@ -246,7 +246,7 @@ export function PipelinesPage() {
                 {dirty() ? <Badge label="unsaved" tone="warning" /> : null}
                 {compactWorkspace() ? null : <View style={{ flex: 1 }} />}
                 {current() ? <Button icon="trash" variant="ghost" hint="Delete this pipeline" busy={busy() === "delete"} onPress={() => void remove()} testID="pipeline-delete" /> : null}
-                <Button icon="ingest" variant="ghost" hint="Write logs with it (Ingest)" onPress={() => page.set("ingest")} />
+                <Button icon="ingest" variant="ghost" hint="Write logs with it (Ingest)" disabled={isNew()} onPress={() => ingestWithPipeline(name())} testID="pipeline-ingest" />
                 <Button label={isNew() ? "Create" : "Save version"} icon="save" variant="primary" busy={busy() === "save"} disabled={!isNew() && !dirty()} onPress={() => void save()} testID="pipeline-save" />
               </View>
               <Editor testID="pipeline-yaml" accessibilityLabel="Pipeline YAML" language="yaml" value={yaml()} onChange={(e) => yaml.set(e.value)} fontSize={13} softWrap={compactWorkspace()} style={{ flex: 1 }} />

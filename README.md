@@ -15,6 +15,7 @@ does for day-to-day work, over the same HTTP API.
 | **Metrics** | PromQL range queries, metric explorer (metric-engine names **and** every table with numeric fields, as `table{__field__="f"}`), label browser that adds matchers, time range, step, auto refresh, per-series last / min / max / mean |
 | **Logs** | Any table read as logs (time, level, message, service, trace columns found by name), message search, SQL `WHERE`, live tail, level toggles and volume histogram, line details, jump to the trace |
 | **Traces** | Search `opentelemetry_traces` by service, operation, duration, status and span attributes; waterfall with critical path, span attributes and events; service map; jump to the trace's logs |
+| **Start a task** | Task templates built from reusable steps. **Import JSON logs**: paste or open records, map fields, parse the timestamp, choose the target table. Mapped rows appear as you edit. Failing values name their record and field and can be corrected in place. **Preview** runs GreptimeDB's pipeline dry run and writes nothing; **Write these records** saves the generated pipeline, writes one batch, then offers to open the table. **Aggregate over time**: source table, time column, window, grouping, aggregate and result table. Preview a bounded query; **Create continuous aggregation** is the only action that creates a Flow. **Browse a table**: columns, filters and a row limit, then **Continue in SQL** |
 | **Tables** | Browse tables, inspect columns and DDL, or switch to SQL to run a selection, explain a query, or revisit history. Queries from Logs, Traces, Ingest, and Flows open here. Results include sortable rows, time-series charts, and CSV / TSV / JSON / Markdown export |
 | **Ingest** | InfluxDB line protocol (any precision), logs through a pipeline (NDJSON / JSON / text), from a file or pasted |
 | **Pipelines** | List, YAML editor, save a new version, delete, dry-run on sample data |
@@ -123,7 +124,8 @@ src/lib/                 GreptimeDB client, traces, result formatting / export /
 src/state/               connections, preferences, query tabs and history, cross-page links
 src/ui/                  icons (canvas-drawn), kit (buttons, fields, badges, …), result table, time range
 src/shell/               sidebar, top bar, toasts
-src/pages/               one file per page (query/ has the editor and schema explorer)
+src/pages/               one file per page (query/ has the editor and schema explorer, tasks/ the task templates)
+src/lib/workflow.ts      task drafts and module definitions: defaults, needed fields, validation, SQL / pipeline output
 scripts/datagen.ts       demo telemetry writer (bun)
 App.test.tsx             UI tests against a stubbed GreptimeDB
 src/lib/lib.test.ts      unit tests
