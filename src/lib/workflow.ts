@@ -415,6 +415,7 @@ const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
   time_column: {
     kind: "time_column",
     task: "aggregate",
+    required: true,
     title: "Time column",
     description: "The column whose time places a row in a window",
     icon: "clock",
@@ -428,6 +429,7 @@ const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
   window: {
     kind: "window",
     task: "aggregate",
+    required: true,
     title: "Window",
     description: "The length of each time bucket",
     icon: "history",
@@ -460,6 +462,7 @@ const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
   aggregate: {
     kind: "aggregate",
     task: "aggregate",
+    required: true,
     title: "Aggregate",
     description: "The function applied to a column in each window",
     icon: "chart",
@@ -637,6 +640,13 @@ export function adaptDraft(draft: Draft, ctx: Context): Draft {
 
 /** Structural and settings problems of a draft: steps out of place, needed fields missing, invalid settings. */
 export function validateDraft(draft: Draft, ctx: Context): Issue[] {
+  const through = fieldsThrough(draft, ctx);
+  const checks = draft.steps.flatMap((s, i) => (moduleDef(s.module) as ModuleDef).check(s.settings as never, through[i], ctx).map((x) => ({ step: s.id, ...x })));
+  return [...orderIssues(draft, ctx), ...checks];
+}
+
+/** Problems of the order alone: steps out of place, or before a field they need. What a move must not cause. */
+export function orderIssues(draft: Draft, ctx: Context): Issue[] {
   const issues: Issue[] = [];
   const through = fieldsThrough(draft, ctx);
   draft.steps.forEach((s, i) => {
@@ -647,9 +657,70 @@ export function validateDraft(draft: Draft, ctx: Context): Issue[] {
     const up = through[i];
     // With nothing arriving (no sample yet, columns loading), the step before is what to fix.
     if (up.length) for (const f of def.needs(s.settings as never)) if (!has(up, f)) issues.push({ step: s.id, field: f, message: `${def.title} needs the field ${f}, which no earlier step provides` });
-    for (const x of def.check(s.settings as never, up, ctx)) issues.push({ step: s.id, ...x });
   });
   return issues;
+}
+
+// ---------------------------------------------------------------- editing the sequence
+
+export type EditResult = { ok: true; draft: Draft } | { ok: false; message: string };
+
+const issueKey = (i: Issue) => `${i.step}|${i.field ?? ""}|${i.message}`;
+
+/** A new order is taken only when it causes no order problem the current one lacks; otherwise nothing changes. */
+function reorder(draft: Draft, steps: Step[], ctx: Context, verb: string, adaptFirst = false): EditResult {
+  const before = new Set(orderIssues(draft, ctx).map(issueKey));
+  // A moved step keeps its settings (adapting first would quietly re-point it); a new one is fitted first.
+  const next = adaptFirst ? adaptDraft({ ...draft, steps }, ctx) : { ...draft, steps };
+  steps = next.steps;
+  const added = orderIssues(next, ctx).filter((i) => !before.has(issueKey(i)));
+  if (added.length) {
+    const i = added[0];
+    const title = moduleDef(steps.find((s) => s.id === i.step)!.module).title;
+    const why = i.field ? `${title} needs the field ${i.field}, which no step before it provides` : i.message;
+    return { ok: false, message: `Can't ${verb}: ${why}. The steps are as they were.` };
+  }
+  return { ok: true, draft: { ...adaptDraft(next, ctx), revision: draft.revision + 1 } };
+}
+
+/** Moves a step to index `to` of the sequence. */
+export function moveStep(draft: Draft, stepId: string, to: number, ctx: Context = EMPTY_CONTEXT): EditResult {
+  const from = draft.steps.findIndex((s) => s.id === stepId);
+  if (from < 0) return { ok: false, message: "No such step" };
+  const def = moduleDef(draft.steps[from].module);
+  if (def.position) return { ok: false, message: `${def.title} stays ${def.position}.` };
+  const lo = moduleDef(draft.steps[0].module).position === "first" ? 1 : 0;
+  const hi = draft.steps.length - 1 - (moduleDef(draft.steps[draft.steps.length - 1].module).position === "last" ? 1 : 0);
+  const target = Math.max(lo, Math.min(hi, to));
+  if (target === from) return { ok: true, draft };
+  const steps = [...draft.steps];
+  const [s] = steps.splice(from, 1);
+  steps.splice(target, 0, s);
+  return reorder(draft, steps, ctx, `move ${def.title} there`);
+}
+
+/** Modules that can be inserted before step `index`: in the task, not fixed first or last, not already used. */
+export function insertableModules(draft: Draft, index: number): ModuleDef[] {
+  if (index <= 0 || index > draft.steps.length) return [];
+  if (moduleDef(draft.steps[index - 1].module).position === "last") return [];
+  return modulesFor(draft.task).filter((m) => !m.position && !draft.steps.some((s) => s.module === m.kind));
+}
+
+/** Inserts a new step before step `index`, its settings fitted to the fields that reach it. */
+export function insertStep(draft: Draft, kind: ModuleKind, index: number, ctx: Context = EMPTY_CONTEXT): EditResult {
+  if (!insertableModules(draft, index).some((m) => m.kind === kind)) return { ok: false, message: `${moduleDef(kind).title} can't go there.` };
+  const steps = [...draft.steps];
+  steps.splice(index, 0, newStep(kind) as Step);
+  return reorder(draft, steps, ctx, `insert ${moduleDef(kind).title} there`, true);
+}
+
+/** Removes an optional step, unless a later step needs a field only it provides. */
+export function removeStep(draft: Draft, stepId: string, ctx: Context = EMPTY_CONTEXT): EditResult {
+  const s = draft.steps.find((x) => x.id === stepId);
+  if (!s) return { ok: false, message: "No such step" };
+  const def = moduleDef(s.module);
+  if (def.required) return { ok: false, message: `${def.title} is needed by this task.` };
+  return reorder(draft, draft.steps.filter((x) => x.id !== stepId), ctx, `remove ${def.title}`);
 }
 
 /** A copy of the draft with one step's settings changed and the revision bumped. */

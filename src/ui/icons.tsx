@@ -29,6 +29,8 @@ const ICONS = {
   chevronRight: "M9 6l6 6-6 6",
   chevronDown: "M6 9l6 6 6-6",
   chevronLeft: "M15 6l-6 6 6 6",
+  chevronUp: "M6 15l6-6 6 6",
+  grip: "M9 6h.01 M15 6h.01 M9 12h.01 M15 12h.01 M9 18h.01 M15 18h.01",
   sun: `${circle(12, 12, 4)} M12 2v2 M12 20v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M2 12h2 M20 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4`,
   moon: "M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z",
   monitor: `${rect(3, 4, 18, 12, 2)} M8 20h8 M12 16v4`,
@@ -64,7 +66,7 @@ const ICONS = {
 export type IconName = keyof typeof ICONS;
 
 const FILLED = new Set<IconName>(["play", "stop", "dot"]);
-const DOTS = new Set<IconName>(["more"]);
+const DOTS = new Set<IconName>(["more", "grip"]);
 const cache = new Map<IconName, Path2D>();
 const path = (name: IconName) => {
   let p = cache.get(name);
