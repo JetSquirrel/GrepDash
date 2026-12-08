@@ -137,16 +137,49 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    # A pushed v<version> tag publishes that tag. A push to main publishes nsh.json's version
+    # the first time it lands there; later pushes at the same version find the release and stop.
+    if: github.event_name == 'push' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main')
     needs: [package, mcp]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
+    # One release job at a time, so a tag push and a main push of the same version cannot race.
     concurrency:
-      group: binary-release-${{ github.ref }}
+      group: binary-release
+      cancel-in-progress: false
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: nsh.json
+          sparse-checkout-cone-mode: false
+
+      - name: Decide the release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(jq -r .version nsh.json)
+          tag="v$version"
+          publish=true
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null) && [[ "$draft" == false ]]; then
+            echo "Release $tag is already published."
+            publish=false
+          elif [[ "$GITHUB_REF_TYPE" == branch ]] && sha=$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha 2>/dev/null) && [[ "$sha" != "$GITHUB_SHA" ]]; then
+            echo "Tag $tag already points at $sha, not this commit; publish it by pushing the tag, or raise the version." >&2
+            exit 1
+          fi
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Download binaries
+        if: steps.plan.outputs.publish == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: GrepDash-*
@@ -154,27 +187,25 @@ jobs:
           merge-multiple: true
 
       - name: Publish release with checksums
+        if: steps.plan.outputs.publish == 'true'
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          TAG: ${{ steps.plan.outputs.tag }}
         run: |
-          tag="$GITHUB_REF_NAME"
-          version="${tag#v}"
           assets=(
-            "GrepDash-$version-windows-x86_64.zip"
-            "GrepDash-$version-linux-x86_64.tar.gz"
-            "GrepDash-$version-macos-arm64.zip"
+            "GrepDash-$VERSION-windows-x86_64.zip"
+            "GrepDash-$VERSION-linux-x86_64.tar.gz"
+            "GrepDash-$VERSION-macos-arm64.zip"
           )
           sha256sum "${assets[@]}" > SHA256SUMS
 
-          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
-            if [[ "$draft" == false ]]; then
-              echo "Release $tag is already published."
-              exit 0
-            fi
-          else
-            gh release create "$tag" --verify-tag --draft --generate-notes
+          # A draft carries no tag yet; publishing it creates the tag at this commit.
+          # Tags made with GITHUB_TOKEN do not start another run of this workflow.
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "GrepDash $VERSION" --draft --generate-notes
           fi
-          gh release upload "$tag" "${assets[@]}" SHA256SUMS --clobber
-          gh release edit "$tag" --draft=false
+          gh release upload "$TAG" "${assets[@]}" SHA256SUMS --clobber
+          gh release edit "$TAG" --draft=false

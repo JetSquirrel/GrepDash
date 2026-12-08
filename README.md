@@ -196,7 +196,7 @@ Run the tests with `bun test mcp`. They use a stubbed GreptimeDB.
 
 [Desktop binaries](.github/workflows/binary-release.yml) builds a Windows x86-64 portable ZIP, a Linux x86-64 tarball, and a macOS Apple Silicon ZIP. Pull requests, pushes to `main`, and manual runs upload the packages as GitHub Actions artifacts. The macOS app is ad hoc signed and has no notarization.
 
-To publish, update `version` and `build` in `nsh.json`, then push the matching `v<version>` tag from that commit on `main` (for example, `v0.1.1`). After the checks and packages succeed, the workflow publishes a GitHub Release with all three binaries and `SHA256SUMS`.
+To publish, raise `version` and `build` in `nsh.json` and merge that to `main`. When the checks and packages pass on `main` and `v<version>` has no published release yet, the workflow tags that commit and publishes a GitHub Release with all three binaries and `SHA256SUMS`. Later merges at the same version publish nothing. Pushing a `v<version>` tag yourself (for example, `v0.1.1`) publishes the same way, from the tagged commit.
 
 ## GreptimeDB API used
 
