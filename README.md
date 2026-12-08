@@ -194,7 +194,7 @@ Prompts: `explore_database`, `investigate_logs`, `build_dashboard`, `import_logs
 
 **Drafts.** Drafts are files in `~/.grepdash/drafts` (set with `--drafts-dir`). They use the same JSON format and module rules as the **Start a task** page. Each save names the revision it was read at, and a save from an older revision is refused. A malformed timestamp in the sample is reported with its record and field. The GrepDash app does not open these files yet.
 
-Run the tests with `bun test mcp`. They use a stubbed GreptimeDB.
+Run the tests with `bun test ./mcp`. They use a stubbed GreptimeDB.
 
 ## Desktop releases
 
