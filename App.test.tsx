@@ -74,6 +74,11 @@ const SQL_ROUTES: [RegExp, (q: string) => unknown][] = [
       ),
   ],
   [/^SHOW CREATE TABLE "cpu"/i, () => records([["Table", S], ["Create Table", S]], [["cpu", 'CREATE TABLE IF NOT EXISTS "cpu" (\n  "ts" TIMESTAMP(3) NOT NULL\n)']])],
+  [/^SHOW CREATE TABLE "app_logs"/i, () => records([["Table", S], ["Create Table", S]], [["app_logs", `CREATE TABLE IF NOT EXISTS "app_logs" (\n  "ts" TIMESTAMP(3) NOT NULL\n)\nENGINE=mito\nWITH(\n  ttl = '7days'\n)`]])],
+  [
+    /^SELECT \* FROM \(\n  SELECT/i,
+    () => records([["ts", "TimestampMillisecond"], ["host", S], ["usage", "Float64"], ["anomaly_score", "Float64"]], [[now - 1000, "a", 98.5, 12.4], [now - 5000, "b", 0.2, 3.6]]),
+  ],
   [
     /^SELECT \* FROM "app_logs"/i,
     () =>
@@ -478,6 +483,85 @@ test("browses a table with a filter and continues in SQL", async () => {
   await app.waitFor("id:sql-editor");
   await app.waitUntil(() => seen.sql.some((s) => s.startsWith(`SELECT * FROM "app_logs"\nWHERE "level" = ''`)));
   expect(writesOf(seen).length).toBe(0);
+});
+
+test("the task chooser names the GreptimeDB blog post behind each new template, and the task links to it", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.waitFor(CONNECTED);
+  await app.press("id:nav-tasks");
+  await app.waitFor("id:task-anomalies");
+  expect(app.texts()).toContain("GreptimeDB blog: Anomaly detection in SQL: GreptimeDB's three scoring functions");
+  expect(app.texts()).toContain("GreptimeDB blog: From Loki to GreptimeDB: a practical dual-write migration");
+  await app.press("id:task-anomalies");
+  await app.press("id:task-reference");
+  expect(app.openedUrls()).toContain("https://greptime.com/blogs/2026-06-03-greptimedb-anomaly-detection-functions.html");
+});
+
+test("finds anomalies: scores each host's usage over the last hour and lists the outliers, writing nothing", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.waitFor(CONNECTED);
+  await app.press("id:nav-tasks");
+  await app.press("id:task-anomalies");
+  await app.waitUntil(() => app.texts().includes("MAD score of usage > 3"));
+  await app.press("id:task-preview");
+  await app.waitFor("id:anomaly-preview");
+  expect(app.texts()).toContain("2 values scored above 3 in the last 1 hour");
+  const q = seen.sql.find((s) => s.includes("anomaly_score_mad"))!;
+  expect(q).toContain(`OVER (PARTITION BY "host" ORDER BY "ts" ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)`);
+  expect(q).toContain("WHERE anomaly_score > 3");
+
+  await app.press("id:step-score");
+  await app.press("text:IQR fences");
+  await app.waitUntil(() => app.texts().some((t) => t.includes(`anomaly_score_iqr("usage", 1.5)`)));
+  expect(writesOf(seen).length).toBe(0);
+  expect(seen.sql.some((s) => /^(ALTER|CREATE|INSERT|DELETE)/i.test(s))).toBe(false);
+});
+
+test("searches logs by whole words, ignoring case, with a level filter", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.waitFor(CONNECTED);
+  await app.press("id:nav-tasks");
+  await app.press("id:task-search-logs");
+  await app.waitUntil(() => app.texts().some((t) => t.includes(`matches_term(lower("message"), 'error')`)));
+  await app.press("id:step-search");
+  await app.clear("id:search-terms");
+  await app.type("id:search-terms", "Timeout");
+  await app.press("id:step-filter");
+  await app.press("id:filter-add");
+  await app.press("id:task-preview");
+  await app.waitFor("id:search-preview");
+  const q = seen.sql.find((s) => s.includes("matches_term"))!;
+  expect(q).toContain(`matches_term(lower("message"), 'timeout')`);
+  expect(q).toContain(`AND "level" = ''`);
+  expect(q).toContain(`WHERE "ts" >= now() - '1 hour'::INTERVAL`);
+  expect(app.texts()).toContain("2 lines, newest first");
+});
+
+test("sets data retention: reads the current TTL, applies only after confirming, and says what changed", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.waitFor(CONNECTED);
+  await app.press("id:nav-tasks");
+  await app.press("id:task-retention");
+  await app.waitUntil(() => app.texts().includes("Table app_logs keeps data for 7days."));
+  expect(app.texts()).toContain(`ALTER TABLE "app_logs" SET 'ttl' = '30d'`);
+
+  // Cancelled: nothing is sent.
+  app.onDialog(() => "Cancel");
+  await app.press("id:retention-apply");
+  await app.waitUntil(() => app.dialogs().length === 1);
+  expect(app.dialogs()[0]).toMatchObject({ title: "Delete data older than 30d in app_logs?" });
+  expect(seen.sql.some((s) => s.startsWith("ALTER"))).toBe(false);
+
+  await app.press("id:step-ttl");
+  await app.press("id:ttl-90d");
+  app.onDialog(() => "Apply retention");
+  await app.press("id:retention-apply");
+  await app.waitFor("id:retention-done");
+  expect(seen.sql).toContain(`ALTER TABLE "app_logs" SET 'ttl' = '90d'`);
+  expect(app.texts()).toContain("Table app_logs now keeps data for 90d.");
 });
 
 const stepOrder = (app: Awaited<ReturnType<typeof open>>) => (JSON.parse(app.storage()["grepdash.drafts"] ?? "{}")["import-logs"]?.steps ?? []).map((s: { module: string }) => s.module).join(",");

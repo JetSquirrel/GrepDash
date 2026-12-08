@@ -6,7 +6,8 @@
 import { escapeLiteral, quoteIdent } from "./greptime";
 import { ExactInteger, parseImportJson, stringifyImportJson } from "./importJson";
 
-export type TaskId = "import-logs" | "aggregate" | "browse";
+export type TaskId = "import-logs" | "aggregate" | "browse" | "anomalies" | "search-logs" | "retention";
+export type AnomalyMethod = "zscore" | "mad" | "iqr";
 
 export type FieldType = "string" | "int64" | "float64" | "boolean" | "json";
 export type TimeFormat = "rfc3339" | "epoch_s" | "epoch_ms" | "epoch_us" | "epoch_ns";
@@ -49,6 +50,15 @@ export interface Settings {
   columns: { columns: string[] };
   filter: { conditions: Condition[] };
   limit: { rows: number };
+  // Find anomalies and Search logs
+  range: { lookback: string };
+  /** `rows`: earlier rows each score compares with; 0 means every earlier row in the range. */
+  score: { column: string; method: AnomalyMethod; k: number; threshold: number; rows: number };
+  search: { column: string; terms: string; match: "term" | "contains"; caseSensitive: boolean };
+  // Set data retention
+  retention_scope: { scope: "table" | "database"; table: string };
+  /** A duration such as 30d, `forever`, or "" to unset (a table then follows its database). */
+  ttl: { ttl: string };
 }
 
 export type ModuleKind = keyof Settings;
@@ -100,7 +110,8 @@ export const EMPTY_CONTEXT: Context = { columns: () => undefined, tables: () => 
 
 export interface ModuleDef<K extends ModuleKind = ModuleKind> {
   kind: K;
-  task: TaskId;
+  /** The tasks that use this module: a table or a time column means the same in each. */
+  tasks: TaskId[];
   title: string;
   /** What the module does, for the step list and the insert menu. */
   description: string;
@@ -301,7 +312,7 @@ export function defaultMapping(f: Field): MappedField {
 const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
   source: {
     kind: "source",
-    task: "import-logs",
+    tasks: ["import-logs"],
     title: "File or pasted records",
     description: "NDJSON lines or a JSON array, pasted or opened from a file",
     icon: "file",
@@ -323,7 +334,7 @@ const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
   },
   mapping: {
     kind: "mapping",
-    task: "import-logs",
+    tasks: ["import-logs"],
     title: "Map fields",
     description: "Choose the columns to keep, their names, types and which are tags",
     icon: "column",
@@ -357,7 +368,7 @@ const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
   },
   timestamp: {
     kind: "timestamp",
-    task: "import-logs",
+    tasks: ["import-logs"],
     title: "Parse timestamp",
     description: "Read one field as the time index",
     icon: "clock",
@@ -378,7 +389,7 @@ const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
   },
   target: {
     kind: "target",
-    task: "import-logs",
+    tasks: ["import-logs"],
     title: "Target table",
     description: "The table the records are written to, and the pipeline saved for them",
     icon: "table",
@@ -399,7 +410,7 @@ const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
 
   source_table: {
     kind: "source_table",
-    task: "aggregate",
+    tasks: ["aggregate", "anomalies"],
     title: "Source table",
     description: "The table to aggregate",
     icon: "table",
@@ -414,7 +425,7 @@ const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
   },
   time_column: {
     kind: "time_column",
-    task: "aggregate",
+    tasks: ["aggregate", "anomalies", "search-logs"],
     required: true,
     title: "Time column",
     description: "The column whose time places a row in a window",
@@ -428,7 +439,7 @@ const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
   },
   window: {
     kind: "window",
-    task: "aggregate",
+    tasks: ["aggregate"],
     required: true,
     title: "Window",
     description: "The length of each time bucket",
@@ -444,7 +455,7 @@ const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
   },
   group_by: {
     kind: "group_by",
-    task: "aggregate",
+    tasks: ["aggregate", "anomalies"],
     title: "Group by",
     description: "Columns that split the result into one series each",
     icon: "filter",
@@ -461,7 +472,7 @@ const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
   },
   aggregate: {
     kind: "aggregate",
-    task: "aggregate",
+    tasks: ["aggregate"],
     required: true,
     title: "Aggregate",
     description: "The function applied to a column in each window",
@@ -480,7 +491,7 @@ const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
   },
   result_table: {
     kind: "result_table",
-    task: "aggregate",
+    tasks: ["aggregate"],
     title: "Result table",
     description: "Where a continuous aggregation writes, and the Flow's name",
     icon: "flow",
@@ -498,7 +509,7 @@ const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
 
   table: {
     kind: "table",
-    task: "browse",
+    tasks: ["browse", "search-logs"],
     title: "Table",
     description: "The table to read",
     icon: "table",
@@ -513,7 +524,7 @@ const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
   },
   columns: {
     kind: "columns",
-    task: "browse",
+    tasks: ["browse"],
     title: "Columns",
     description: "The columns to show; none chosen shows all",
     icon: "column",
@@ -526,7 +537,7 @@ const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
   },
   filter: {
     kind: "filter",
-    task: "browse",
+    tasks: ["browse", "search-logs"],
     title: "Filter",
     description: "Keep the rows that match every condition",
     icon: "filter",
@@ -539,7 +550,7 @@ const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
   },
   limit: {
     kind: "limit",
-    task: "browse",
+    tasks: ["browse", "anomalies", "search-logs"],
     title: "Row limit",
     description: "The most rows to show",
     icon: "logs",
@@ -551,7 +562,117 @@ const MODULES: { [K in ModuleKind]: ModuleDef<K> } = {
     provides: (_s, up) => up,
     check: (s) => (Number.isInteger(s.rows) && s.rows > 0 && s.rows <= 100_000 ? [] : [{ field: "rows", message: "The limit is a whole number from 1 to 100000" }]),
   },
+
+  range: {
+    kind: "range",
+    tasks: ["anomalies", "search-logs"],
+    required: true,
+    title: "Time range",
+    description: "How far back to read, so the query stays bounded",
+    icon: "clock",
+    defaults: () => ({ lookback: "1 hour" }),
+    summary: (s) => `The last ${s.lookback}`,
+    needs: () => [],
+    provides: (_s, up) => up,
+    check: (s) => (INTERVAL.test(s.lookback) ? [] : [{ field: "lookback", message: `"${s.lookback}" is not an interval such as 1 hour` }]),
+  },
+  score: {
+    kind: "score",
+    tasks: ["anomalies"],
+    required: true,
+    title: "Anomaly score",
+    description: "Score each value against the ones before it, and keep those past a threshold",
+    icon: "alert",
+    defaults: () => ({ column: "", method: "mad", k: 1.5, threshold: 3, rows: 0 }),
+    summary: (s) => (s.column ? `${ANOMALY_METHODS[s.method].label} of ${s.column} > ${s.threshold}` : "Choose a column"),
+    needs: (s) => (s.column ? [s.column] : []),
+    provides: (_s, up) => up,
+    check: (s, up) => {
+      const issues: Omit<Issue, "step">[] = [];
+      const c = up.find((f) => f.name === s.column);
+      if (!s.column) issues.push({ field: "column", message: "Choose the column to score" });
+      else if (c && !isNumericSql(c.type)) issues.push({ field: "column", message: `Scores need a numeric column; ${s.column} is ${c.type}` });
+      if (!(Number.isFinite(s.threshold) && s.threshold >= 0)) issues.push({ field: "threshold", message: "The threshold is a number of 0 or more, such as 3" });
+      if (s.method === "iqr" && !(Number.isFinite(s.k) && s.k >= 0)) issues.push({ field: "k", message: "k is a number of 0 or more: 1.5 for the usual fences, 3 for far-out values" });
+      if (!(Number.isInteger(s.rows) && s.rows >= 0 && s.rows <= 100_000)) issues.push({ field: "rows", message: "The history is a whole number of rows, or 0 for all earlier rows" });
+      return issues;
+    },
+    adapt: (s, up) => (!up.length || has(up, s.column) ? s : { ...s, column: up.find((f) => f.semantic === "FIELD" && isNumericSql(f.type))?.name ?? "" }),
+  },
+  search: {
+    kind: "search",
+    tasks: ["search-logs"],
+    required: true,
+    title: "Text search",
+    description: "Words a log line must contain: whole terms (full-text) or any substring",
+    icon: "search",
+    defaults: () => ({ column: "", terms: "error", match: "term", caseSensitive: false }),
+    summary: (s) => (!s.column ? "Choose a column" : searchTerms(s.terms).length ? `${s.column} ${s.match === "term" ? "has" : "contains"} ${searchTerms(s.terms).map((t) => JSON.stringify(t)).join(" and ")}` : `${s.column}: no words yet`),
+    needs: (s) => (s.column ? [s.column] : []),
+    provides: (_s, up) => up,
+    check: (s, up) => {
+      const c = up.find((f) => f.name === s.column);
+      if (!s.column) return [{ field: "column", message: "Choose the column that holds the log text" }];
+      if (c && !isStringSql(c.type)) return [{ field: "column", message: `Text search needs a string column; ${s.column} is ${c.type}` }];
+      return [];
+    },
+    adapt: (s, up) => {
+      if (!up.length || has(up, s.column)) return s;
+      const text = up.filter((f) => f.semantic !== "TIMESTAMP" && isStringSql(f.type));
+      return { ...s, column: (text.find((f) => LOG_TEXT.test(f.name)) ?? text.find((f) => f.semantic === "FIELD") ?? text[0])?.name ?? "" };
+    },
+  },
+  retention_scope: {
+    kind: "retention_scope",
+    tasks: ["retention"],
+    position: "first",
+    required: true,
+    title: "Table or database",
+    description: "One table, or every table in the database that has no retention of its own",
+    icon: "database",
+    defaults: () => ({ scope: "table", table: "" }),
+    summary: (s) => (s.scope === "database" ? "The whole database" : s.table || "Choose a table"),
+    needs: () => [],
+    provides: (s, _up, ctx) => (s.scope === "table" && s.table ? (ctx.columns(s.table) ?? []) : []),
+    check: (s, _up, ctx) => (s.scope === "table" ? tableIssues(s.table, ctx) : []),
+    adapt: (s, _up, ctx) => (s.scope === "database" || s.table ? s : { ...s, table: pickTable(ctx, () => true) }),
+  },
+  ttl: {
+    kind: "ttl",
+    tasks: ["retention"],
+    position: "last",
+    required: true,
+    title: "Keep data for",
+    description: "Rows older than this are deleted in the background",
+    icon: "history",
+    defaults: () => ({ ttl: "30d" }),
+    summary: (s) => (s.ttl.trim() ? (s.ttl.trim().toLowerCase() === "forever" ? "Forever" : s.ttl.trim()) : "No retention of its own"),
+    needs: () => [],
+    provides: (_s, up) => up,
+    check: (s) => {
+      const t = s.ttl.trim().toLowerCase();
+      if (t === "instant") return [{ field: "ttl", message: "instant drops every row as it arrives; GrepDash does not set it" }];
+      return !t || t === "forever" || TTL.test(t) ? [] : [{ field: "ttl", message: `"${s.ttl}" is not a duration such as 7d, 12h or 1h 30m, or forever` }];
+    },
+  },
 };
+
+export const ANOMALY_METHODS: Record<AnomalyMethod, { label: string; note: string }> = {
+  mad: { label: "MAD score", note: "Distance from the median in robust deviations; outliers barely move it. A good default." },
+  zscore: { label: "Z-score", note: "Distance from the mean in standard deviations; one large outlier inflates both." },
+  iqr: { label: "IQR fences", note: "How far past the quartile fences a value lies, in IQRs times k (1.5 is Tukey's usual, 3 far-out)." },
+};
+
+const LOG_TEXT = /^(message|msg|log|log_message|body|content|text|line)$/i;
+const STRING_SQL = /^(string|text|varchar.*|char.*)$/i;
+export const isStringSql = (t: string) => STRING_SQL.test(t.trim());
+/** GreptimeDB durations as a retention takes them: 7d, 12h, 1h 30m, 90min. */
+const TTL = /^(\d+\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|week|weeks)\s*)+$/;
+
+/** The words of a search, each searched for on its own; "quoted phrases" stay together. */
+export function searchTerms(text: string): string[] {
+  return [...text.matchAll(/"([^"]+)"|(\S+)/g)].map((m) => (m[1] ?? m[2]).trim()).filter(Boolean);
+}
 
 const INTERVAL = /^\d+\s*(second|minute|hour|day|week)s?$/i;
 
@@ -573,7 +694,7 @@ export function moduleDef<K extends ModuleKind>(kind: K): ModuleDef<K> {
 
 /** Modules a task can use, in their usual order. */
 export function modulesFor(task: TaskId): ModuleDef[] {
-  return (Object.values(MODULES) as ModuleDef[]).filter((m) => m.task === task);
+  return (Object.values(MODULES) as ModuleDef[]).filter((m) => m.tasks.includes(task));
 }
 
 export function importPipelineName(s: Settings["target"]): string {
@@ -588,12 +709,38 @@ export interface TaskTemplate {
   description: string;
   icon: string;
   modules: ModuleKind[];
+  /** The GreptimeDB blog post the task follows. */
+  reference?: { title: string; url: string };
 }
 
 export const TASKS: TaskTemplate[] = [
   { id: "import-logs", title: "Import JSON logs", description: "Map fields, parse the time, preview the rows, then write one batch", icon: "ingest", modules: ["source", "mapping", "timestamp", "target"] },
   { id: "aggregate", title: "Aggregate over time", description: "Bucket a metric by time window, preview it, optionally keep it up to date with a Flow", icon: "flow", modules: ["source_table", "time_column", "window", "group_by", "aggregate", "result_table"] },
   { id: "browse", title: "Browse a table", description: "Choose columns, filter rows and continue in SQL", icon: "table", modules: ["table", "columns", "filter", "limit"] },
+  {
+    id: "anomalies",
+    title: "Find anomalies",
+    description: "Score each value against its own series' history with SQL window functions, and list the outliers",
+    icon: "alert",
+    modules: ["source_table", "time_column", "group_by", "score", "range", "limit"],
+    reference: { title: "Anomaly detection in SQL: GreptimeDB's three scoring functions", url: "https://greptime.com/blogs/2026-06-03-greptimedb-anomaly-detection-functions.html" },
+  },
+  {
+    id: "search-logs",
+    title: "Search logs",
+    description: "Find log lines by words (full-text) and tags such as level, newest first, over a bounded time range",
+    icon: "search",
+    modules: ["table", "time_column", "search", "filter", "range", "limit"],
+    reference: { title: "From Loki to GreptimeDB: a practical dual-write migration", url: "https://greptime.com/blogs/2026-07-23-from-loki-to-greptimedb-dual-write-migration.html" },
+  },
+  {
+    id: "retention",
+    title: "Set data retention",
+    description: "See how long a table or database keeps data, and change it with a TTL",
+    icon: "history",
+    modules: ["retention_scope", "ttl"],
+    reference: { title: "3+ billion rows per experiment: moving from InfluxDB to GreptimeDB", url: "https://greptime.com/blogs/2026-10-19-satellite-rd-influxdb-to-greptimedb.html" },
+  },
 ];
 
 let stepN = 0;
@@ -646,7 +793,8 @@ export function validateDraft(draft: Draft, ctx: Context): Issue[] {
 }
 
 function taskTable(draft: Draft): string | undefined {
-  return findStep(draft, "table")?.settings.table || findStep(draft, "source_table")?.settings.table;
+  const scope = findStep(draft, "retention_scope")?.settings;
+  return findStep(draft, "table")?.settings.table || findStep(draft, "source_table")?.settings.table || (scope?.scope === "table" ? scope.table : undefined);
 }
 
 /** Problems of the order alone: steps out of place, or before a field they need. What a move must not cause. */
@@ -657,7 +805,7 @@ export function orderIssues(draft: Draft, ctx: Context): Issue[] {
   const sourceKnown = table ? ctx.columns(table) !== undefined : draft.task === "import-logs" && (through[1]?.length ?? 0) > 0;
   draft.steps.forEach((s, i) => {
     const def = moduleDef(s.module) as ModuleDef;
-    if (def.task !== draft.task) issues.push({ step: s.id, message: `${def.title} does not belong in this task` });
+    if (!def.tasks.includes(draft.task)) issues.push({ step: s.id, message: `${def.title} does not belong in this task` });
     if (def.position === "first" && i !== 0) issues.push({ step: s.id, message: `${def.title} must be the first step` });
     if (def.position === "last" && i !== draft.steps.length - 1) issues.push({ step: s.id, message: `${def.title} must be the last step` });
     const up = through[i];
@@ -997,4 +1145,103 @@ export function browseSql(draft: Draft, ctx: Context): string {
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+// ---------------------------------------------------------------- Find anomalies
+
+/** The query that scores every value in the range and keeps those past the threshold, highest first. */
+export function anomalySql(draft: Draft): string {
+  const table = findStep(draft, "source_table")?.settings.table ?? "";
+  const time = findStep(draft, "time_column")?.settings.column ?? "";
+  const groups = findStep(draft, "group_by")?.settings.columns ?? [];
+  const s = findStep(draft, "score")?.settings ?? MODULES.score.defaults();
+  const lookback = findStep(draft, "range")?.settings.lookback ?? "1 hour";
+  const rows = findStep(draft, "limit")?.settings.rows ?? 100;
+  const fn = s.method === "iqr" ? `anomaly_score_iqr(${quoteIdent(s.column)}, ${s.k})` : `anomaly_score_${s.method}(${quoteIdent(s.column)})`;
+  const window = [
+    groups.length ? `PARTITION BY ${groups.map(quoteIdent).join(", ")} ` : "",
+    `ORDER BY ${quoteIdent(time)} ROWS BETWEEN ${s.rows ? `${s.rows} PRECEDING` : "UNBOUNDED PRECEDING"} AND CURRENT ROW`,
+  ].join("");
+  return [
+    "SELECT * FROM (",
+    "  SELECT",
+    `    ${[time, ...groups, s.column].map(quoteIdent).join(", ")},`,
+    `    ROUND(${fn} OVER (${window}), 2) AS anomaly_score`,
+    `  FROM ${quoteIdent(table)}`,
+    `  WHERE ${quoteIdent(time)} >= now() - '${escapeLiteral(lookback)}'::INTERVAL`,
+    ") AS scored",
+    `WHERE anomaly_score > ${s.threshold}`,
+    `ORDER BY anomaly_score DESC, ${quoteIdent(time)} DESC`,
+    `LIMIT ${rows}`,
+  ].join("\n");
+}
+
+// ---------------------------------------------------------------- Search logs
+
+const likePattern = (s: string) => `'%${escapeLiteral(s.replace(/[%_]/g, (m) => `\\${m}`))}%'`;
+
+/** One condition per search word: matches_term for whole terms (helped by a full-text index), LIKE for substrings. */
+export function searchConditions(s: Settings["search"]): string[] {
+  if (!s.column) return [];
+  const col = s.caseSensitive ? quoteIdent(s.column) : `lower(${quoteIdent(s.column)})`;
+  return searchTerms(s.terms).map((t) => {
+    const term = s.caseSensitive ? t : t.toLowerCase();
+    return s.match === "term" ? `matches_term(${col}, '${escapeLiteral(term)}')` : `${col} LIKE ${likePattern(term)}`;
+  });
+}
+
+export function searchSql(draft: Draft, ctx: Context): string {
+  const table = findStep(draft, "table")?.settings.table ?? "";
+  const time = findStep(draft, "time_column")?.settings.column ?? "";
+  const cols = ctx.columns(table) ?? [];
+  const search = findStep(draft, "search")?.settings;
+  const conds = findStep(draft, "filter")?.settings.conditions.filter((c) => c.column) ?? [];
+  const lookback = findStep(draft, "range")?.settings.lookback;
+  const rows = findStep(draft, "limit")?.settings.rows ?? 100;
+  const where = [
+    time && lookback ? `${quoteIdent(time)} >= now() - '${escapeLiteral(lookback)}'::INTERVAL` : null,
+    ...(search ? searchConditions(search) : []),
+    ...conds.map((c) => conditionSql(c, cols)),
+  ].filter(Boolean);
+  return [`SELECT * FROM ${quoteIdent(table)}`, where.length ? `WHERE ${where.join("\n  AND ")}` : null, time ? `ORDER BY ${quoteIdent(time)} DESC` : null, `LIMIT ${rows}`].filter(Boolean).join("\n");
+}
+
+/** The statement that gives the search column a full-text index, which speeds up matches_term. */
+export function fulltextIndexSql(draft: Draft): string {
+  const table = findStep(draft, "table")?.settings.table ?? "";
+  const column = findStep(draft, "search")?.settings.column ?? "";
+  return `ALTER TABLE ${quoteIdent(table)} MODIFY COLUMN ${quoteIdent(column)} SET FULLTEXT INDEX;`;
+}
+
+// ---------------------------------------------------------------- Set data retention
+
+export interface RetentionPlan {
+  scope: "table" | "database";
+  /** The table, or the database, by name. */
+  target: string;
+  /** What SHOW CREATE returns the current settings in. */
+  currentSql: string;
+  /** The change: SET 'ttl' = ..., or UNSET 'ttl' when the duration is empty. */
+  changeSql: string;
+  ttl: string;
+}
+
+export function retentionPlan(draft: Draft): RetentionPlan {
+  const s = findStep(draft, "retention_scope")?.settings ?? MODULES.retention_scope.defaults();
+  const ttl = (findStep(draft, "ttl")?.settings.ttl ?? "").trim();
+  const database = s.scope === "database";
+  const target = database ? draft.connection.database : s.table;
+  const what = `${database ? "DATABASE" : "TABLE"} ${quoteIdent(target)}`;
+  return {
+    scope: s.scope,
+    target,
+    currentSql: `SHOW CREATE ${what}`,
+    changeSql: ttl ? `ALTER ${what} SET 'ttl' = '${escapeLiteral(ttl.toLowerCase() === "forever" ? "forever" : ttl)}'` : `ALTER ${what} UNSET 'ttl'`,
+    ttl,
+  };
+}
+
+/** The TTL in a SHOW CREATE TABLE or SHOW CREATE DATABASE statement (`ttl = '7days'`), or null when it sets none. */
+export function ttlOf(createStatement: string): string | null {
+  return /\bttl\s*=\s*'([^']*)'/i.exec(createStatement)?.[1] ?? null;
 }

@@ -1,7 +1,11 @@
 import { Picker, Scroll, Text, View, type JSX } from "nsh";
 import { errorMessage } from "../../lib/greptime";
 import {
+  ANOMALY_METHODS,
+  fulltextIndexSql,
   importPipelineName,
+  isNumericSql,
+  isStringSql,
   importPipelineYaml,
   moduleDef,
   parseRecords,
@@ -9,6 +13,7 @@ import {
   sampleLogs,
   TIME_FORMATS,
   type AggFn,
+  type AnomalyMethod,
   type Condition,
   type Draft,
   type Field,
@@ -75,6 +80,16 @@ export function StepSettings(props: { step: { id: string; module: ModuleKind }; 
         return <FilterSettings e={editor<"filter">()} />;
       case "limit":
         return <LimitSettings e={editor<"limit">()} />;
+      case "range":
+        return <RangeSettings e={editor<"range">()} />;
+      case "score":
+        return <ScoreSettings e={editor<"score">()} />;
+      case "search":
+        return <SearchSettings e={editor<"search">()} />;
+      case "retention_scope":
+        return <RetentionScopeSettings e={editor<"retention_scope">()} />;
+      case "ttl":
+        return <TtlSettings e={editor<"ttl">()} />;
     }
   };
   const stepIssues = () => props.issues().filter((i) => i.step === props.step.id && i.record === undefined);
@@ -407,5 +422,158 @@ function FilterSettings(props: { e: StepEditor<"filter"> }) {
 function LimitSettings(props: { e: StepEditor<"limit"> }) {
   return (
     <TextField label="Rows" value={String(props.e.settings().rows)} onChange={(v) => props.e.change({ rows: Number(v) || 0 })} numeric mono width={140} testID="limit-rows" />
+  );
+}
+
+// ---------------------------------------------------------------- Find anomalies and Search logs
+
+function RangeSettings(props: { e: StepEditor<"range"> }) {
+  return (
+    <View style={{ gap: 8 }}>
+      <Dropdown label="Read the last" value={props.e.settings().lookback} items={LOOKBACKS.map((v) => ({ value: v, title: v }))} onChange={(v) => v && props.e.change({ lookback: v })} width={180} testID="range-lookback" />
+      <Text class="text-xs text-muted-foreground">Only rows in this period are read, so the query stays fast on large tables.</Text>
+    </View>
+  );
+}
+
+const THRESHOLDS = [1.5, 2, 2.5, 3, 4, 5, 10];
+const HISTORY = [0, 10, 30, 60, 100, 500];
+
+function ScoreSettings(props: { e: StepEditor<"score"> }) {
+  const s = () => props.e.settings();
+  const numeric = (f: Field) => f.semantic !== "TIMESTAMP" && isNumericSql(f.type);
+  return (
+    <View style={{ gap: 10 }}>
+      <Dropdown
+        label="Column"
+        value={s().column || null}
+        items={[...props.e.upstream().filter(numeric), ...props.e.upstream().filter((f) => !numeric(f) && f.semantic !== "TIMESTAMP")].map((f) => ({ value: f.name, title: `${f.name}  ·  ${f.type}` }))}
+        onChange={(v) => v && props.e.change({ column: v })}
+        width={320}
+        testID="score-column"
+      />
+      <Segmented value={s().method} options={(Object.keys(ANOMALY_METHODS) as AnomalyMethod[]).map((m) => ({ value: m, label: ANOMALY_METHODS[m].label }))} onChange={(method) => props.e.change({ method })} testID="score-method" />
+      <Text class="text-xs text-muted-foreground">{ANOMALY_METHODS[s().method].note}</Text>
+      <View class="flex-row flex-wrap" style={{ gap: 8 }}>
+        <Dropdown label="Keep scores above" value={String(s().threshold)} items={THRESHOLDS.map((t) => ({ value: String(t), title: t === 3 ? "3 (a common start)" : String(t) }))} onChange={(v) => v && props.e.change({ threshold: Number(v) })} width={180} testID="score-threshold" />
+        {s().method === "iqr" ? (
+          <Dropdown label="k" value={String(s().k)} items={[{ value: "1.5", title: "1.5 (Tukey's fences)" }, { value: "3", title: "3 (far-out values)" }]} onChange={(v) => v && props.e.change({ k: Number(v) })} width={180} testID="score-k" />
+        ) : null}
+        <Dropdown label="Compare with" value={String(s().rows)} items={HISTORY.map((n) => ({ value: String(n), title: n ? `The ${n} rows before` : "Every earlier row in range" }))} onChange={(v) => v !== null && v !== undefined && props.e.change({ rows: Number(v) })} width={200} testID="score-history" />
+      </View>
+      <Text class="text-xs text-muted-foreground">Each series (one per group) is scored on its own, in time order. The first rows of a series have too little history and get no score. The scoring functions are experimental in GreptimeDB 1.x.</Text>
+    </View>
+  );
+}
+
+function SearchSettings(props: { e: StepEditor<"search"> }) {
+  const s = () => props.e.settings();
+  const text = (f: Field) => f.semantic !== "TIMESTAMP" && isStringSql(f.type);
+  return (
+    <View style={{ gap: 10 }}>
+      <View class="flex-row flex-wrap" style={{ gap: 8 }}>
+        <Dropdown
+          label="Log text column"
+          value={s().column || null}
+          items={[...props.e.upstream().filter(text), ...props.e.upstream().filter((f) => !text(f) && f.semantic !== "TIMESTAMP")].map((f) => ({ value: f.name, title: `${f.name}  ·  ${f.type}` }))}
+          onChange={(v) => v && props.e.change({ column: v })}
+          width={240}
+          testID="search-column"
+        />
+        <TextField label="Words" value={s().terms} onChange={(terms) => props.e.change({ terms })} placeholder='timeout "connection reset"' mono width={260} testID="search-terms" />
+      </View>
+      <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
+        <Segmented
+          value={s().match}
+          options={[
+            { value: "term", label: "Whole words" },
+            { value: "contains", label: "Anywhere" },
+          ]}
+          onChange={(match) => props.e.change({ match })}
+          testID="search-match"
+        />
+        <Segmented
+          value={s().caseSensitive ? "case" : "any"}
+          options={[
+            { value: "any", label: "Ignore case" },
+            { value: "case", label: "Match case" },
+          ]}
+          onChange={(v) => props.e.change({ caseSensitive: v === "case" })}
+          testID="search-case"
+        />
+      </View>
+      <Text class="text-xs text-muted-foreground">
+        {s().match === "term"
+          ? "Every word must appear as a whole term (matches_term); a full-text index on the column makes this fast. Quote a phrase to keep its words together."
+          : "Every word must appear somewhere in the text (LIKE), even inside a longer word. This reads every row in the range."}
+      </Text>
+      {s().match === "term" && s().column ? (
+        <View style={{ gap: 4 }}>
+          <Text class="text-xs font-medium text-muted-foreground">No full-text index yet? Add one with</Text>
+          <View class="rounded-md border border-border bg-muted/40" style={{ padding: 8 }}>
+            <Text class="font-mono text-xs text-foreground" style={{ userSelect: "text" }} testID="search-index-sql">
+              {fulltextIndexSql(props.e.draft())}
+            </Text>
+          </View>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------- Set data retention
+
+function RetentionScopeSettings(props: { e: StepEditor<"retention_scope"> }) {
+  const s = () => props.e.settings();
+  return (
+    <View style={{ gap: 10 }}>
+      <Segmented
+        value={s().scope}
+        options={[
+          { value: "table", label: "One table", icon: "table" },
+          { value: "database", label: "Whole database", icon: "database" },
+        ]}
+        onChange={(scope) => props.e.change({ scope })}
+        testID="retention-scope"
+      />
+      {s().scope === "table" ? (
+        <Dropdown label="Table" value={s().table || null} items={props.e.tables().map((t) => ({ value: t, title: t }))} onChange={(v) => v && props.e.change({ table: v })} placeholder="Choose a table" width={320} searchable testID="retention-table" />
+      ) : (
+        <Text class="text-sm text-foreground">{`Database ${props.e.draft().connection.database}`}</Text>
+      )}
+      <Text class="text-xs text-muted-foreground">A table's own retention overrides its database's. A table without one follows the database; with neither, data is kept forever.</Text>
+    </View>
+  );
+}
+
+const TTL_PRESETS = ["1d", "7d", "30d", "90d", "365d", "forever"];
+
+function TtlSettings(props: { e: StepEditor<"ttl"> }) {
+  const s = () => props.e.settings();
+  const database = () => (props.e.draft().steps.find((x) => x.module === "retention_scope") as Step<"retention_scope"> | undefined)?.settings.scope === "database";
+  return (
+    <View style={{ gap: 10 }}>
+      <View class="flex-row flex-wrap" style={{ gap: 6 }} testID="ttl-presets">
+        <Each of={[...TTL_PRESETS, ""]}>
+          {(v) => (
+            <View
+              role="radio"
+              testID={`ttl-${v() || "unset"}`}
+              accessibilityLabel={v() || "No retention of its own"}
+              accessibilityState={{ checked: s().ttl.trim() === v() }}
+              onPress={() => props.e.change({ ttl: v() })}
+              class={`rounded-md border px-2 ${s().ttl.trim() === v() ? "border-primary bg-accent" : "border-border hover:bg-accent"}`}
+              style={{ height: 26, justifyContent: "center" }}
+            >
+              <Text class="font-mono text-xs text-foreground">{v() ? (v() === "forever" ? "forever" : v()) : database() ? "unset" : "follow database"}</Text>
+            </View>
+          )}
+        </Each>
+      </View>
+      <TextField label="Or a duration" value={s().ttl} onChange={(ttl) => props.e.change({ ttl })} placeholder="12h, 2w, 1h 30m" mono width={200} testID="ttl-custom" />
+      <Text class="text-xs text-muted-foreground">
+        Rows older than the retention are deleted in the background, soon after you apply it, and can't be restored. forever keeps everything; unsetting stops future deletions.
+      </Text>
+    </View>
   );
 }

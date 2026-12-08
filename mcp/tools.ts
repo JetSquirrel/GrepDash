@@ -38,6 +38,10 @@ import {
   removeStep,
   runImport,
   TASKS,
+  anomalySql,
+  retentionPlan,
+  searchSql,
+  ttlOf,
   updateStep,
   validateDraft,
   type Context,
@@ -538,7 +542,7 @@ const createDraft: Tool = {
   name: "create_draft",
   title: "Start a task draft",
   description:
-    "Create a GrepDash task draft from a template: import-logs (map JSON log records into a table), aggregate (bucket a metric by time window, optionally as a continuous Flow) or browse (filter a table). For import-logs, pass the records as `sample`; fields, types and the timestamp are inferred. Returns the draft with its id, revision, steps and problems.",
+    "Create a GrepDash task draft from a template: import-logs (map JSON log records into a table), aggregate (bucket a metric by time window, optionally as a continuous Flow), browse (filter a table), anomalies (score values with anomaly_score_* window functions and list the outliers), search-logs (find log lines by words with matches_term or LIKE, plus tag filters) or retention (read and change a table or database TTL). For import-logs, pass the records as `sample`; fields, types and the timestamp are inferred. Returns the draft with its id, revision, steps and problems.",
   inputSchema: schema(
     {
       task: { type: "string", enum: TASK_IDS },
@@ -686,7 +690,7 @@ const previewDraft: Tool = {
   name: "preview_draft",
   title: "Preview a task draft",
   description:
-    "Run a draft without writing anything. import-logs: maps the sample locally (each failing record and field named), then runs GreptimeDB's pipeline dry run. aggregate: runs the bounded preview query over the lookback period. browse: runs the table query. Returns rows or problems with the draft id and revision.",
+    "Run a draft without writing anything. import-logs: maps the sample locally (each failing record and field named), then runs GreptimeDB's pipeline dry run. aggregate: runs the bounded preview query over the lookback period. browse, anomalies, search-logs: run their query. retention: reads the current TTL (SHOW CREATE) and returns the ALTER statement without running it. Returns rows or problems with the draft id and revision.",
   inputSchema: schema({ id: S("Draft id"), rows: { type: "integer", minimum: 1, maximum: 200, description: "Most rows to show (default 20)" } }, ["id"]),
   annotations: { readOnlyHint: true, openWorldHint: false },
   async run(a, { cfg, drafts }) {
@@ -714,8 +718,23 @@ const previewDraft: Tool = {
           out.dry_run = { error: (e as Error).message };
         }
       }
+    } else if (d.task === "retention") {
+      const plan = retentionPlan(d);
+      out.change_sql = plan.changeSql;
+      out.current_sql = plan.currentSql;
+      if (issues.length) out.current = { skipped: "Fix the issues first" };
+      else {
+        gate(cfg, plan.currentSql);
+        try {
+          const r = recordsOf(await sql(conn, plan.currentSql));
+          const text = (r?.rows ?? []).flat().filter((v): v is string => typeof v === "string").join("\n");
+          out.current = { ttl: ttlOf(text), note: ttlOf(text) === null ? "No TTL of its own" : undefined };
+        } catch (e) {
+          out.current = { error: (e as Error).message };
+        }
+      }
     } else {
-      const statement = d.task === "aggregate" ? aggregatePreviewSql(d, max) : browseSql(d, ctx);
+      const statement = d.task === "aggregate" ? aggregatePreviewSql(d, max) : d.task === "anomalies" ? anomalySql(d) : d.task === "search-logs" ? searchSql(d, ctx) : browseSql(d, ctx);
       out.sql = statement;
       if (issues.length) out.result = { skipped: "Fix the issues first" };
       else {
@@ -738,7 +757,7 @@ const applyDraft: Tool = {
   name: "apply_draft",
   title: "Apply a task draft",
   description:
-    "Carry out a previewed draft at the revision you previewed. import-logs: saves the generated pipeline (when it changed) and writes the sample records into the target table, once. aggregate: creates the continuous Flow that keeps the result table up to date. Requires --allow-write. Browse drafts have nothing to apply.",
+    "Carry out a previewed draft at the revision you previewed. import-logs: saves the generated pipeline (when it changed) and writes the sample records into the target table, once. aggregate: creates the continuous Flow that keeps the result table up to date. Requires --allow-write. Browse, anomalies and search-logs drafts have nothing to apply; retention is applied only in GrepDash, where the user confirms the deletion.",
   inputSchema: schema({ id: S("Draft id"), revision: { type: "integer", description: "The revision you previewed" } }, ["id", "revision"]),
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   writes: true,
@@ -765,7 +784,8 @@ const applyDraft: Tool = {
       await sql(conn, aggregateFlowSql(d));
       return `Created Flow ${p.flow}, which keeps ${p.sink} up to date (draft ${d.id}, revision ${d.revision}).`;
     }
-    throw new ToolError("Browse drafts have nothing to apply; preview_draft shows the rows and the SQL to continue with.");
+    if (d.task === "retention") throw new ToolError(`Retention changes delete data, so they are applied in GrepDash, where the user confirms them. The statement is: ${retentionPlan(d).changeSql}`);
+    throw new ToolError(`${d.task} drafts have nothing to apply; preview_draft shows the rows and the SQL to continue with.`);
   },
 };
 
