@@ -1,4 +1,4 @@
-import { computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { computed, effect, openUrl, Scroll, signal, Text, untracked, View } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { importFieldCorrection } from "../../lib/importJson";
 import { allColumns, dryRunPipeline, errorMessage, getPipeline, ingestLogs, savePipeline, sql, tables, type Connection, type Records } from "../../lib/greptime";
@@ -7,6 +7,7 @@ import {
   aggregateFlowSql,
   aggregateParts,
   aggregatePreviewSql,
+  anomalySql,
   browseSql,
   fieldsThrough,
   findStep,
@@ -14,6 +15,9 @@ import {
   insertStep,
   moveStep,
   removeStep,
+  retentionPlan,
+  searchSql,
+  ttlOf,
   importBody,
   importPipelineName,
   importPipelineYaml,
@@ -35,6 +39,7 @@ import {
   type TaskId,
 } from "../../lib/workflow";
 import { ingestWithPipeline, openFlow, openInQuery, openTable, toast } from "../../state/app";
+import { confirmDanger } from "../../ui/confirm";
 import { activeId, connection, dbVersion, profiles, setDatabase, useProfile } from "../../state/connection";
 import { draftFor, drafts, markDraftWritten, putDraft, resetDraft } from "../../state/drafts";
 import { Icon, type IconName } from "../../ui/icons";
@@ -120,6 +125,12 @@ function TaskChooser() {
                 {drafts()[t().id] ? <Badge label="draft" /> : null}
               </View>
               <Text class="text-xs text-muted-foreground">{t().description}</Text>
+              {t().reference ? (
+                <View class="flex-row items-center" style={{ gap: 4 }}>
+                  <Icon name="external" size={11} />
+                  <Text class="text-xs text-muted-foreground" style={{ flex: 1, numberOfLines: 1, fontSize: 10.5 }}>{`GreptimeDB blog: ${t().reference!.title}`}</Text>
+                </View>
+              ) : null}
               <Text class="font-mono text-xs text-muted-foreground" style={{ fontSize: 10.5 }}>
                 {t().modules.map((m) => moduleDef(m).title).join("  →  ")}
               </Text>
@@ -193,6 +204,7 @@ function TaskView(props: { task: TaskId }) {
         <Text class="text-sm font-semibold text-foreground" style={{ flex: 1, numberOfLines: 1 }} testID="task-title">
           {template.title}
         </Text>
+        {template.reference ? <Button icon="external" variant="ghost" size="sm" hint={`Read on the GreptimeDB blog: ${template.reference.title}`} onPress={() => void openUrl(template.reference!.url)} testID="task-reference" /> : null}
         <Button
           icon="refresh"
           variant="ghost"
@@ -316,6 +328,12 @@ function TaskView(props: { task: TaskId }) {
         return <AggregateRun draft={draft} issues={issues} />;
       case "browse":
         return <BrowseRun draft={draft} issues={issues} />;
+      case "anomalies":
+        return <AnomalyRun draft={draft} issues={issues} />;
+      case "search-logs":
+        return <SearchRun draft={draft} issues={issues} />;
+      case "retention":
+        return <RetentionRun draft={draft} issues={issues} />;
     }
   };
 
@@ -646,10 +664,18 @@ function AggregateRun(props: { draft: () => Draft; issues: () => Issue[] }) {
 // ---------------------------------------------------------------- Browse a table
 
 function BrowseRun(props: { draft: () => Draft; issues: () => Issue[] }) {
+  return <QueryRun {...props} id="browse" title="Matching rows" query={(d) => browseSql(d, ctx)} count={(n) => `${n} ${n === 1 ? "row" : "rows"}`} />;
+}
+
+/**
+ * A read-only task: the query its steps describe, shown, run on request, and continued in SQL. The
+ * rows shown belong to the revision they were read at; any edit asks for a new run.
+ */
+function QueryRun(props: { draft: () => Draft; issues: () => Issue[]; id: string; title: string; query: (d: Draft) => string; count: (rows: number) => string; note?: string }) {
   const preview = signal<Preview | null>(null);
   const busy = signal(false);
   const error = signal<string | null>(null);
-  const query = () => browseSql(props.draft(), ctx);
+  const query = () => props.query(props.draft());
   const fresh = () => preview()?.revision === props.draft().revision;
 
   const show = async () => {
@@ -658,7 +684,7 @@ function BrowseRun(props: { draft: () => Draft; issues: () => Issue[] }) {
     busy.set(true);
     error.set(null);
     try {
-      const r = await sql(connectionOf(d), browseSql(d, ctx));
+      const r = await sql(connectionOf(d), props.query(d));
       const out = r.outputs.find((o): o is Records => o.kind === "records");
       preview.set({ revision: d.revision, columns: out?.columns ?? [], rows: out?.rows ?? [], note: "" });
     } catch (e) {
@@ -671,26 +697,164 @@ function BrowseRun(props: { draft: () => Draft; issues: () => Issue[] }) {
   return (
     <View style={{ flex: 1, gap: 10, minHeight: 0 }}>
       <RunHeader
-        title="Matching rows"
-        note={fresh() ? `${preview()!.rows.length} ${preview()!.rows.length === 1 ? "row" : "rows"}` : "Show rows runs the query below."}
+        title={props.title}
+        note={fresh() ? props.count(preview()!.rows.length) : (props.note ?? "Show rows runs the query below.")}
         actions={
           <View class="flex-row items-center" style={{ gap: 6 }}>
-            <Button label="Continue in SQL" icon="query" variant="ghost" onPress={() => openInQuery(query(), true)} testID="browse-sql" />
+            <Button label="Continue in SQL" icon="query" variant="ghost" onPress={() => openInQuery(query(), true)} testID={`${props.id}-sql`} />
             <Button label="Show rows" icon="play" variant="primary" busy={busy()} onPress={() => void show()} testID="task-preview" />
           </View>
         }
       />
-      <SqlBlock sql={query()} testID="browse-query" />
+      <SqlBlock sql={query()} testID={`${props.id}-query`} />
       {error() ? <ErrorBox message={error()!} onDismiss={() => error.set(null)} /> : null}
+      {blocking(props.issues()).length ? <Text class="text-xs text-destructive" testID="run-blocked">{`${props.issues().length} ${props.issues().length === 1 ? "problem" : "problems"}: see the steps marked on the left.`}</Text> : null}
       <View class="rounded-md border border-border" style={{ flex: 1, minHeight: 80 }}>
         {fresh() ? (
-          <ResultTable compact columns={preview()!.columns} rows={preview()!.rows} testID="browse-preview" />
+          <ResultTable compact columns={preview()!.columns} rows={preview()!.rows} testID={`${props.id}-preview`} />
         ) : (
           <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 12 }}>
             <Text class="text-xs text-muted-foreground">No rows shown yet.</Text>
           </View>
         )}
       </View>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------- Find anomalies and Search logs
+
+function AnomalyRun(props: { draft: () => Draft; issues: () => Issue[] }) {
+  const threshold = () => findStep(props.draft(), "score")?.settings.threshold ?? 3;
+  const lookback = () => findStep(props.draft(), "range")?.settings.lookback ?? "1 hour";
+  return (
+    <QueryRun
+      {...props}
+      id="anomaly"
+      title="Anomalies"
+      query={anomalySql}
+      note={`Scores every value of the last ${lookback()} and lists those above ${threshold()}, highest first. Nothing is written.`}
+      count={(n) => (n ? `${n} ${n === 1 ? "value" : "values"} scored above ${threshold()} in the last ${lookback()}` : `No value scored above ${threshold()} in the last ${lookback()}`)}
+    />
+  );
+}
+
+function SearchRun(props: { draft: () => Draft; issues: () => Issue[] }) {
+  const lookback = () => findStep(props.draft(), "range")?.settings.lookback ?? "1 hour";
+  return (
+    <QueryRun
+      {...props}
+      id="search"
+      title="Matching log lines"
+      query={(d) => searchSql(d, ctx)}
+      note={`Newest first, from the last ${lookback()}. Nothing is written.`}
+      count={(n) => (n ? `${n} ${n === 1 ? "line" : "lines"}, newest first` : `No line matches in the last ${lookback()}`)}
+    />
+  );
+}
+
+// ---------------------------------------------------------------- Set data retention
+
+function RetentionRun(props: { draft: () => Draft; issues: () => Issue[] }) {
+  const plan = computed(() => retentionPlan(props.draft()));
+  /** The retention read for a target: undefined while unknown, null when it has none of its own. */
+  const current = signal<{ target: string; scope: string; ttl: string | null } | null>(null);
+  const busy = signal<"check" | "apply" | null>(null);
+  const error = signal<string | null>(null);
+  const applied = signal<{ revision: number; text: string } | null>(null);
+  const known = () => {
+    const c = current();
+    return c && c.target === plan().target && c.scope === plan().scope ? c : null;
+  };
+
+  const check = async () => {
+    const d = props.draft();
+    const p = retentionPlan(d);
+    if (!p.target) return;
+    busy.set("check");
+    error.set(null);
+    try {
+      const r = await sql(connectionOf(d), p.currentSql);
+      const out = r.outputs.find((o): o is Records => o.kind === "records");
+      const text = (out?.rows ?? []).flat().filter((v) => typeof v === "string").join("\n");
+      current.set({ target: p.target, scope: p.scope, ttl: ttlOf(text) });
+    } catch (e) {
+      error.set(errorMessage(e));
+    } finally {
+      busy.set(null);
+    }
+  };
+
+  // Read what is set now whenever the target changes: a read-only SHOW CREATE.
+  effect(() => {
+    const p = plan();
+    const blocked = props.issues().some((i) => i.step === findStep(props.draft(), "retention_scope")?.id);
+    untracked(() => {
+      if (p.target && !blocked && !known()) void check();
+    });
+  });
+
+  const nowText = () => {
+    const c = known();
+    if (!c) return busy() === "check" ? "Reading the current retention…" : "The current retention is not known yet.";
+    const what = c.scope === "database" ? `Database ${c.target}` : `Table ${c.target}`;
+    if (c.ttl === null) return `${what} has no retention of its own: ${c.scope === "database" ? "its data is kept forever" : "it follows its database"}.`;
+    return `${what} keeps data for ${c.ttl}.`;
+  };
+
+  const apply = async () => {
+    const d = props.draft();
+    const p = retentionPlan(d);
+    if (props.issues().length) return error.set("Fix the problems listed first.");
+    const where = p.scope === "database" ? `every table in ${p.target} without its own retention` : p.target;
+    const what = !p.ttl
+      ? `Unset the retention of ${p.scope} ${p.target}?`
+      : p.ttl.toLowerCase() === "forever"
+        ? `Keep data in ${where} forever?`
+        : `Delete data older than ${p.ttl} in ${where}?`;
+    const detail = !p.ttl
+      ? p.scope === "database"
+        ? "Data is no longer deleted by age. Rows already deleted are not restored."
+        : "The table then follows its database's retention, which may delete data. Rows already deleted are not restored."
+      : p.ttl.toLowerCase() === "forever"
+        ? "Nothing is deleted by age from then on. Rows already deleted are not restored."
+        : `GreptimeDB deletes rows older than ${p.ttl} in the background, soon after this. They can't be restored.`;
+    if (!(await confirmDanger(what, detail, "Apply retention"))) return;
+    busy.set("apply");
+    error.set(null);
+    try {
+      await sql(connectionOf(d), p.changeSql);
+      applied.set({ revision: d.revision, text: p.ttl ? `${p.scope === "database" ? "Database" : "Table"} ${p.target} now keeps data for ${p.ttl}.` : `${p.scope === "database" ? "Database" : "Table"} ${p.target} no longer has a retention of its own.` });
+      toast("Retention applied", "success", p.changeSql);
+      current.set(null);
+      await check();
+    } catch (e) {
+      error.set(errorMessage(e));
+    } finally {
+      busy.set(null);
+    }
+  };
+
+  return (
+    <View style={{ flex: 1, gap: 10, minHeight: 0 }}>
+      <RunHeader
+        title="Retention"
+        note={nowText()}
+        actions={
+          <View class="flex-row flex-wrap items-center" style={{ gap: 6 }}>
+            <Button label="Check again" icon="refresh" variant="ghost" size="sm" busy={busy() === "check"} disabled={!plan().target} onPress={() => void check()} testID="retention-check" />
+            <Button label="Apply retention" icon="history" variant="danger" busy={busy() === "apply"} disabled={props.issues().length > 0} onPress={() => void apply()} testID="retention-apply" />
+          </View>
+        }
+      />
+      <Text class="text-xs font-medium text-muted-foreground">The change</Text>
+      <SqlBlock sql={plan().changeSql} testID="retention-sql" />
+      {error() ? <ErrorBox message={error()!} onDismiss={() => error.set(null)} /> : null}
+      {applied()?.revision === props.draft().revision ? <DoneBox message={applied()!.text} testID="retention-done" /> : null}
+      {blocking(props.issues()).length ? <Text class="text-xs text-destructive" testID="run-blocked">{`${props.issues().length} ${props.issues().length === 1 ? "problem" : "problems"}: see the steps marked on the left.`}</Text> : null}
+      <Text class="text-xs text-muted-foreground">
+        Nothing changes until you apply. GreptimeDB then removes expired rows in the background, so a deletion may not show at once.
+      </Text>
     </View>
   );
 }

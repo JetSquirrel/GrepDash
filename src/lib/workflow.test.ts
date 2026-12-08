@@ -3,7 +3,13 @@ import {
   adaptDraft,
   aggregateFlowSql,
   aggregatePreviewSql,
+  anomalySql,
   browseSql,
+  fulltextIndexSql,
+  retentionPlan,
+  searchSql,
+  searchTerms,
+  ttlOf,
   EMPTY_CONTEXT,
   findStep,
   importBody,
@@ -255,4 +261,77 @@ test("reordering waits for the table schema and preserves the filter and revisio
   expect(loaded.message).toContain("Filter needs the field host");
   expect(findStep(draft, "filter")?.settings.conditions).toEqual(conditions);
   expect(browseSql(adaptDraft(draft, ctx), ctx)).toContain('WHERE "host" = \'api\'');
+});
+
+// ---------------------------------------------------------------- templates from the GreptimeDB blog
+
+test("anomalies score each series over a bounded range and keep those past the threshold", () => {
+  let d = adaptDraft(newDraft("anomalies", REF), ctx);
+  expect(validateDraft(d, ctx)).toEqual([]);
+  expect(anomalySql(d)).toBe(
+    [
+      "SELECT * FROM (",
+      "  SELECT",
+      '    "ts", "host", "usage",',
+      '    ROUND(anomaly_score_mad("usage") OVER (PARTITION BY "host" ORDER BY "ts" ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 2) AS anomaly_score',
+      '  FROM "cpu"',
+      `  WHERE "ts" >= now() - '1 hour'::INTERVAL`,
+      ") AS scored",
+      "WHERE anomaly_score > 3",
+      'ORDER BY anomaly_score DESC, "ts" DESC',
+      "LIMIT 100",
+    ].join("\n"),
+  );
+  d = updateStep(d, findStep(d, "score")!.id, { method: "iqr", k: 3, rows: 30, threshold: 2 }, ctx);
+  expect(anomalySql(d)).toContain(`anomaly_score_iqr("usage", 3) OVER (PARTITION BY "host" ORDER BY "ts" ROWS BETWEEN 30 PRECEDING AND CURRENT ROW)`);
+  expect(anomalySql(d)).toContain("WHERE anomaly_score > 2");
+
+  // Without grouping, the whole table is one series.
+  const removed = removeStep(d, findStep(d, "group_by")!.id, ctx);
+  if (!removed.ok) throw new Error(removed.message);
+  expect(anomalySql(removed.draft)).toContain(`OVER (ORDER BY "ts" ROWS`);
+
+  const text = updateStep(d, findStep(d, "score")!.id, { column: "host", threshold: -1 }, ctx);
+  expect(validateDraft(text, ctx).map((i) => i.message)).toEqual(["Scores need a numeric column; host is string", "The threshold is a number of 0 or more, such as 3"]);
+});
+
+test("log search finds whole terms in the log text, or substrings, with tag filters", () => {
+  let d = adaptDraft(newDraft("search-logs", REF), ctx);
+  expect(validateDraft(d, ctx)).toEqual([]);
+  expect(searchSql(d, ctx)).toBe(['SELECT * FROM "app_logs"', `WHERE "ts" >= now() - '1 hour'::INTERVAL`, `  AND matches_term(lower("message"), 'error')`, 'ORDER BY "ts" DESC', "LIMIT 100"].join("\n"));
+  expect(fulltextIndexSql(d)).toBe('ALTER TABLE "app_logs" MODIFY COLUMN "message" SET FULLTEXT INDEX;');
+
+  d = updateStep(d, findStep(d, "search")!.id, { terms: `Timeout "db pool" 50%_off it's`, match: "contains", caseSensitive: true }, ctx);
+  const q = searchSql(d, ctx);
+  expect(q).toContain(`AND "message" LIKE '%Timeout%'`);
+  expect(q).toContain(`AND "message" LIKE '%db pool%'`);
+  expect(q).toContain(`AND "message" LIKE '%50\\%\\_off%'`);
+  expect(q).toContain(`AND "message" LIKE '%it''s%'`);
+  expect(searchTerms('timeout "connection reset"  x')).toEqual(["timeout", "connection reset", "x"]);
+
+  const onCpu = updateStep(d, findStep(d, "table")!.id, { table: "cpu" }, ctx);
+  const s = findStep(onCpu, "search")!;
+  expect(validateDraft(updateStep(onCpu, s.id, { column: "usage" }, ctx), ctx).some((i) => i.message === "Text search needs a string column; usage is double")).toBe(true);
+});
+
+test("retention reads the current TTL, sets or unsets it on a table or the database, and refuses instant", () => {
+  let d = adaptDraft(newDraft("retention", REF), ctx);
+  expect(validateDraft(d, ctx)).toEqual([]);
+  expect(retentionPlan(d)).toEqual({ scope: "table", target: "app_logs", currentSql: 'SHOW CREATE TABLE "app_logs"', changeSql: `ALTER TABLE "app_logs" SET 'ttl' = '30d'`, ttl: "30d" });
+  const ttl = findStep(d, "ttl")!.id;
+  expect(retentionPlan(updateStep(d, ttl, { ttl: "" }, ctx)).changeSql).toBe(`ALTER TABLE "app_logs" UNSET 'ttl'`);
+  expect(retentionPlan(updateStep(d, ttl, { ttl: "Forever" }, ctx)).changeSql).toBe(`ALTER TABLE "app_logs" SET 'ttl' = 'forever'`);
+  d = updateStep(d, findStep(d, "retention_scope")!.id, { scope: "database" }, ctx);
+  d = updateStep(d, ttl, { ttl: "1h 30m" }, ctx);
+  expect(retentionPlan(d).changeSql).toBe(`ALTER DATABASE "public" SET 'ttl' = '1h 30m'`);
+  expect(retentionPlan(d).currentSql).toBe('SHOW CREATE DATABASE "public"');
+  expect(validateDraft(d, ctx)).toEqual([]);
+
+  const issues = (v: string) => validateDraft(updateStep(d, ttl, { ttl: v }, ctx), ctx).map((i) => i.message);
+  expect(issues("instant")).toEqual(["instant drops every row as it arrives; GrepDash does not set it"]);
+  expect(issues("soon")).toEqual([`"soon" is not a duration such as 7d, 12h or 1h 30m, or forever`]);
+  expect(issues("2w")).toEqual([]);
+
+  expect(ttlOf("CREATE TABLE \"app_logs\" (\n  ...\n)\nENGINE=mito\nWITH(\n  ttl = '7days'\n)")).toBe("7days");
+  expect(ttlOf("CREATE DATABASE public")).toBe(null);
 });

@@ -274,6 +274,31 @@ describe("task drafts", () => {
     expect(uris).toContain(`grepdash://drafts/${d.id}`);
     expect(uris).toContain("greptime://users/schema");
   });
+
+  test("the new templates are listed; anomalies preview their scoring query", async () => {
+    const { call } = server();
+    const ids = JSON.parse((await call("list_task_templates")).text).map((t: any) => t.id);
+    expect(ids).toEqual(["import-logs", "aggregate", "browse", "anomalies", "search-logs", "retention"]);
+    const d = JSON.parse((await call("create_draft", { task: "anomalies" })).text);
+    await call("update_draft", { id: d.id, revision: 1, edits: [{ op: "set", step: "source_table", settings: { table: "users" } }] });
+    const p = JSON.parse((await call("preview_draft", { id: d.id })).text);
+    expect(p.sql).toContain("anomaly_score_mad(");
+    expect(p.sql).toContain(`FROM "users"`);
+  });
+
+  test("retention previews the current TTL and its statement, and is never applied over MCP", async () => {
+    const w = server(["--allow-write", "true"]);
+    const d = JSON.parse((await w.call("create_draft", { task: "retention" })).text);
+    await w.call("update_draft", { id: d.id, revision: 1, edits: [{ op: "set", step: "retention_scope", settings: { table: "users" } }] });
+    const p = JSON.parse((await w.call("preview_draft", { id: d.id })).text);
+    expect(p.change_sql).toBe(`ALTER TABLE "users" SET 'ttl' = '30d'`);
+    expect(p.current.ttl).toBe(null);
+    calls.length = 0;
+    const applied = await w.call("apply_draft", { id: d.id, revision: 2 });
+    expect(applied.isError).toBe(true);
+    expect(applied.text).toContain("applied in GrepDash");
+    expect(calls.some((c) => /ALTER/i.test(c.sql ?? ""))).toBe(false);
+  });
 });
 
 describe("resources and prompts", () => {
