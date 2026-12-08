@@ -1224,20 +1224,30 @@ export interface RetentionPlan {
   /** The change: SET 'ttl' = ..., or UNSET 'ttl' when the duration is empty. */
   changeSql: string;
   ttl: string;
+  /** Why the change may fail, when it may. */
+  warning?: string;
 }
+
+/** A name GreptimeDB reads the same without quotes. */
+const PLAIN_NAME = /^[a-z_][a-z0-9_]*$/;
 
 export function retentionPlan(draft: Draft): RetentionPlan {
   const s = findStep(draft, "retention_scope")?.settings ?? MODULES.retention_scope.defaults();
   const ttl = (findStep(draft, "ttl")?.settings.ttl ?? "").trim();
   const database = s.scope === "database";
   const target = database ? draft.connection.database : s.table;
-  const what = `${database ? "DATABASE" : "TABLE"} ${quoteIdent(target)}`;
+  // GreptimeDB 1.3 keeps the quotes of a quoted name in ALTER DATABASE and then finds no such
+  // database (`Failed to find schema, schema info: "public"`); SHOW CREATE DATABASE takes either.
+  const dbName = PLAIN_NAME.test(target) ? target : quoteIdent(target);
+  const shown = `${database ? "DATABASE" : "TABLE"} ${quoteIdent(target)}`;
+  const altered = database ? `DATABASE ${dbName}` : shown;
   return {
     scope: s.scope,
     target,
-    currentSql: `SHOW CREATE ${what}`,
-    changeSql: ttl ? `ALTER ${what} SET 'ttl' = '${escapeLiteral(ttl.toLowerCase() === "forever" ? "forever" : ttl)}'` : `ALTER ${what} UNSET 'ttl'`,
+    currentSql: `SHOW CREATE ${shown}`,
+    changeSql: ttl ? `ALTER ${altered} SET 'ttl' = '${escapeLiteral(ttl.toLowerCase() === "forever" ? "forever" : ttl)}'` : `ALTER ${altered} UNSET 'ttl'`,
     ttl,
+    warning: database && dbName !== target ? `GreptimeDB 1.3 can't alter a database by a quoted name, and ${target} needs quotes, so this change may fail.` : undefined,
   };
 }
 

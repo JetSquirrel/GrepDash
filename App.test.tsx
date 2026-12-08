@@ -567,6 +567,19 @@ test("sets data retention: reads the current TTL, applies only after confirming,
   expect(app.texts()).toContain("Table app_logs now keeps data for 90d.");
 });
 
+test("a filter condition's value keeps every key typed", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.waitFor(CONNECTED);
+  await app.press("id:nav-tasks");
+  await app.press("id:task-browse");
+  await app.press("id:step-filter");
+  await app.press("id:filter-add");
+  const draft = JSON.parse(app.storage()["grepdash.drafts"]).browse;
+  const id = draft.steps.find((s: { module: string }) => s.module === "filter").settings.conditions[0].id;
+  await app.type(`id:filter-value-${id}`, "error");
+  await app.waitUntil(() => app.texts().some((t) => t.includes(`WHERE "level" = 'error'`)));
+});
+
 const stepOrder = (app: Awaited<ReturnType<typeof open>>) => (JSON.parse(app.storage()["grepdash.drafts"] ?? "{}")["import-logs"]?.steps ?? []).map((s: { module: string }) => s.module).join(",");
 
 test("edits the import's steps: removes and inserts timestamp parsing, drags and moves it, refuses a bad move, previews without writing", async () => {

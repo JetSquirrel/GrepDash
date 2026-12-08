@@ -323,7 +323,13 @@ test("retention reads the current TTL, sets or unsets it on a table or the datab
   expect(retentionPlan(updateStep(d, ttl, { ttl: "Forever" }, ctx)).changeSql).toBe(`ALTER TABLE "app_logs" SET 'ttl' = 'forever'`);
   d = updateStep(d, findStep(d, "retention_scope")!.id, { scope: "database" }, ctx);
   d = updateStep(d, ttl, { ttl: "1h 30m" }, ctx);
-  expect(retentionPlan(d).changeSql).toBe(`ALTER DATABASE "public" SET 'ttl' = '1h 30m'`);
+  // GreptimeDB 1.3 finds no database by a quoted name in ALTER DATABASE, so a plain name goes bare.
+  expect(retentionPlan(d).changeSql).toBe(`ALTER DATABASE public SET 'ttl' = '1h 30m'`);
+  expect(retentionPlan(d).warning).toBe(undefined);
+  const odd = retentionPlan({ ...d, connection: { ...d.connection, database: "Prod-Metrics" } });
+  expect(odd.changeSql).toBe(`ALTER DATABASE "Prod-Metrics" SET 'ttl' = '1h 30m'`);
+  expect(odd.currentSql).toBe('SHOW CREATE DATABASE "Prod-Metrics"');
+  expect(odd.warning).toBe("GreptimeDB 1.3 can't alter a database by a quoted name, and Prod-Metrics needs quotes, so this change may fail.");
   expect(retentionPlan(d).currentSql).toBe('SHOW CREATE DATABASE "public"');
   expect(validateDraft(d, ctx)).toEqual([]);
 
