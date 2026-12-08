@@ -1,5 +1,5 @@
 import { Text, View, windowSize } from "nsh";
-import { page, prefs, setPrefs, tablesView, type Page } from "../state/app";
+import { page, prefs, setPrefs, type Page } from "../state/app";
 import { Icon, Logo, type IconName } from "../ui/icons";
 import { WithHint } from "../ui/kit";
 import { PopMenu } from "../ui/PopMenu";
@@ -24,10 +24,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     title: "Data tools",
     items: [
       { id: "tasks", label: "Start a task", icon: "play" },
-      { id: "tables", label: "Tables", icon: "database" },
-      { id: "ingest", label: "Ingest", icon: "ingest" },
-      { id: "pipelines", label: "Pipelines", icon: "pipeline" },
-      { id: "flows", label: "Flows", icon: "flow" },
+      { id: "data", label: "Data", icon: "database" },
     ],
   },
 ];
@@ -38,15 +35,11 @@ export const PAGE_TITLES: Record<Page, string> = {
   logs: "Logs",
   traces: "Traces",
   tasks: "Start a task",
-  tables: "Tables",
-  ingest: "Ingest",
-  pipelines: "Pipelines",
-  flows: "Flows",
+  data: "Data",
   settings: "Settings",
 };
 
 function navigate(id: Page) {
-  if (id === "tables" && page() !== id) tablesView.set("browse");
   page.set(id);
 }
 

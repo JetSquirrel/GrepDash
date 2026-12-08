@@ -1,12 +1,9 @@
 import { mount, signal, View } from "nsh";
 import { DashboardsPage } from "./src/pages/dashboards/DashboardsPage";
-import { FlowsPage } from "./src/pages/FlowsPage";
-import { IngestPage } from "./src/pages/IngestPage";
+import { DataPage } from "./src/pages/DataPage";
 import { LogsPage } from "./src/pages/LogsPage";
 import { MetricsPage } from "./src/pages/MetricsPage";
-import { PipelinesPage } from "./src/pages/PipelinesPage";
 import { SettingsPage } from "./src/pages/SettingsPage";
-import { TablesPage } from "./src/pages/TablesPage";
 import { TasksPage } from "./src/pages/tasks/TasksPage";
 import { TracesPage } from "./src/pages/TracesPage";
 import { MobileNav, Sidebar } from "./src/shell/Sidebar";
@@ -32,14 +29,8 @@ function renderPage() {
       return <TracesPage />;
     case "tasks":
       return <TasksPage />;
-    case "tables":
-      return <TablesPage />;
-    case "ingest":
-      return <IngestPage />;
-    case "pipelines":
-      return <PipelinesPage />;
-    case "flows":
-      return <FlowsPage />;
+    case "data":
+      return <DataPage />;
     case "settings":
       return <SettingsPage />;
   }
