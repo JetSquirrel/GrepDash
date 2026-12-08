@@ -83,6 +83,22 @@ nsh test Navigation.test.tsx --target macos   # sidebar regression tests on the 
 nsh package . --target windows   # or macos / linux / web
 ```
 
+### No GreptimeDB yet?
+
+If nothing answers at `localhost`, a banner offers to set one up. In **Settings → GreptimeDB on this
+computer**, the desktop app can:
+
+- install the latest official release for your OS and CPU (Windows x64, macOS Intel and Apple silicon, Linux x64 and arm64). It
+  downloads the release from GitHub with the system's `curl`, checks it against the release's published SHA-256 (with
+  `certutil`, `shasum` or `sha256sum`), and unpacks it with `tar` into the app's data folder (`…/greptimedb/<version>`);
+- start it standalone (`greptime standalone start --data-home …/greptimedb/data`), wait for `/health`, and switch
+  GrepDash to a `localhost:4000` connection;
+- stop it, or start it whenever GrepDash opens.
+
+A `greptime` already on `PATH` is offered first, and a GreptimeDB that already answers on port 4000 is used as it is.
+Nothing is installed system-wide. The web build, and any other build that can't run programs, shows the Docker command and
+the download links instead.
+
 ### Try it with demo data
 
 ```sh

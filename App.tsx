@@ -6,6 +6,7 @@ import { MetricsPage } from "./src/pages/MetricsPage";
 import { SettingsPage } from "./src/pages/SettingsPage";
 import { TasksPage } from "./src/pages/tasks/TasksPage";
 import { TracesPage } from "./src/pages/TracesPage";
+import { NoDatabaseBanner } from "./src/shell/LocalSetup";
 import { MobileNav, Sidebar } from "./src/shell/Sidebar";
 import { Toasts } from "./src/shell/Toasts";
 import { TopBar } from "./src/shell/TopBar";
@@ -13,6 +14,7 @@ import { loadPrefs, page } from "./src/state/app";
 import { checkConnection, loadConnections } from "./src/state/connection";
 import { loadDashboards } from "./src/state/dashboards";
 import { loadDrafts } from "./src/state/drafts";
+import { autoStartLocal, loadLocalDb } from "./src/state/localdb";
 import { loadQueries } from "./src/state/queries";
 import { Loading } from "./src/ui/kit";
 import { phoneLayout } from "./src/ui/layout";
@@ -38,8 +40,10 @@ function renderPage() {
 
 function App() {
   const ready = signal(false);
-  Promise.all([loadPrefs(), loadConnections(), loadQueries(), loadDashboards(), loadDrafts()]).then(() => {
+  Promise.all([loadPrefs(), loadConnections(), loadQueries(), loadDashboards(), loadDrafts(), loadLocalDb()]).then(async () => {
     ready.set(true);
+    // A GreptimeDB GrepDash installed here starts first when asked to, so the check finds it.
+    await autoStartLocal();
     void checkConnection();
   });
 
@@ -55,6 +59,7 @@ function App() {
           {phoneLayout() ? null : <Sidebar />}
           <View style={{ flex: 1, minWidth: 0 }}>
             <TopBar />
+            <NoDatabaseBanner />
             <View style={{ flex: 1, minHeight: 0 }} testID={`page-${page()}`}>
               {renderPage()}
             </View>

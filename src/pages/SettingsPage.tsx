@@ -4,6 +4,7 @@ import { errorMessage, health } from "../lib/greptime";
 import { prefs, setPrefs, toast, type Theme } from "../state/app";
 import { activeId, addProfile, DEFAULT_CONNECTION, profiles, removeProfile, saveProfile, useProfile, type Profile } from "../state/connection";
 import { confirmDanger } from "../ui/confirm";
+import { LocalGreptimeCard } from "../shell/LocalSetup";
 import { Icon } from "../ui/icons";
 import { Badge, Button, Card, ErrorBox, Segmented, SectionTitle, TextField } from "../ui/kit";
 import { compactWorkspace } from "../ui/layout";
@@ -53,6 +54,7 @@ export function SettingsPage() {
   return (
     <Scroll style={{ flex: 1 }} contentStyle={{ padding: compactWorkspace() ? 10 : 20, alignItems: "center" }}>
       <View style={{ width: "100%", maxWidth: 920, gap: 16 }}>
+        <LocalGreptimeCard />
         <Card style={{ gap: 14 }}>
           <SectionTitle title="Connections" right={<Button label="Add" icon="plus" size="sm" variant="outline" onPress={() => editing.set(addProfile().id)} testID="conn-add" />} />
           <View style={{ flexDirection: compactWorkspace() ? "column" : "row", gap: 16 }}>

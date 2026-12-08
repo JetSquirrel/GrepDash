@@ -574,6 +574,29 @@ test("says when GreptimeDB is unreachable", async () => {
   await app.waitFor("text:Disconnected");
 });
 
+test("with nothing at localhost, points to setting up GreptimeDB; without processes, the ways to run it", async () => {
+  // The headless host keeps no files and runs no programs, as the web build: the card lists the other ways.
+  const app = await open("./App.tsx", { ...size, network: greptime(undefined, { [`GET ${DB}/health`]: { error: "connection refused" } }) });
+  await app.waitFor("id:no-db-banner");
+  expect(app.texts().some((t) => t.startsWith("Nothing answers at http://localhost:4000."))).toBe(true);
+  await app.press("id:no-db-setup");
+  await app.waitFor("id:local-card");
+  await app.waitFor("id:local-manual");
+  expect(app.shows("id:no-db-banner")).toBe(false);
+  expect(app.texts()).toContain("This build of GrepDash can't install programs. Run GreptimeDB one of these ways, then connect to it above.");
+  expect(app.texts().some((t) => t.startsWith("docker run -p 127.0.0.1:4000-4003:4000-4003"))).toBe(true);
+});
+
+test("the setup banner can be dismissed, and stays away while connected", async () => {
+  const app = await open("./App.tsx", { ...size, network: greptime(undefined, { [`GET ${DB}/health`]: { error: "connection refused" } }) });
+  await app.waitFor("id:no-db-banner");
+  await app.press("id:no-db-dismiss");
+  await app.waitUntil(() => !app.shows("id:no-db-banner"));
+  const ok = await open("./App.tsx", { network: greptime(), ...size });
+  await ok.waitFor(CONNECTED);
+  expect(ok.shows("id:no-db-banner")).toBe(false);
+});
+
 const GRAFANA = JSON.stringify({
   title: "From Grafana",
   time: { from: "now-3h" },
