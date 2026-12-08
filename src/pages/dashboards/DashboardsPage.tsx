@@ -2,7 +2,7 @@ import { Clipboard, cleanup, computed, effect, Picker, Scroll, signal, Text, unt
 import { PopMenu } from "../../ui/PopMenu";
 import { Editor, type EditorRef } from "nsh/base";
 import { createChartSync } from "nsh-o11y";
-import { ALL, dashboardToHcl, PANEL_TEMPLATES, PANEL_TYPES, parseDashboard, type Dashboard, type PanelType, type QueryContext, type Variable } from "../../lib/dashboard";
+import { ALL, BUILDER_TEMPLATE, dashboardToHcl, PANEL_TEMPLATES, PANEL_TYPES, parseDashboard, variableSql, type Dashboard, type PanelType, type QueryContext, type Variable } from "../../lib/dashboard";
 import { importGrafana } from "../../lib/grafana";
 import { errorMessage, promLabelValues, sqlRows } from "../../lib/greptime";
 import { formatAgo } from "../../lib/results";
@@ -46,7 +46,8 @@ function labelValuesArgs(q: string): { metric: string; label: string } | null {
 
 async function variableChoices(v: Variable, from: number, to: number): Promise<string[]> {
   if (v.values) return v.values;
-  if (v.query) return (await sqlRows(connection(), v.query)).map((r) => String(Object.values(r)[0] ?? "")).filter(Boolean);
+  const q = variableSql(v, connection().database);
+  if (q) return (await sqlRows(connection(), q)).map((r) => String(Object.values(r)[0] ?? "")).filter(Boolean);
   const args = v.promql ? labelValuesArgs(v.promql) : null;
   if (args) return promLabelValues(connection(), args.label, args.metric, Math.floor(from / 1000), Math.ceil(to / 1000));
   return [];
@@ -274,14 +275,14 @@ function EditView(props: { key_: string | null; notes?: string[] }) {
     mode.set({ kind: "view", key });
   };
 
-  const addPanel = (t: PanelType) => {
+  const addPanel = (t: PanelType | "builder") => {
     const all = text();
     const end = all.lastIndexOf("}");
     if (end < 0) return;
     const taken = new Set([...all.matchAll(/panel\s+"([^"]+)"/g)].map((m) => m[1]));
     let n = 1;
     while (taken.has(`${t}_${n}`)) n++;
-    const block = PANEL_TEMPLATES[t](`${t}_${n}`)
+    const block = (t === "builder" ? BUILDER_TEMPLATE : PANEL_TEMPLATES[t])(`${t}_${n}`)
       .split("\n")
       .map((l) => `  ${l}`)
       .join("\n");
@@ -303,7 +304,7 @@ function EditView(props: { key_: string | null; notes?: string[] }) {
   const source = () => (
     <View style={{ flex: 1 }}>
       <View class="flex-row flex-wrap items-center border-b border-border" style={{ minHeight: 44, paddingHorizontal: 8, paddingVertical: 4, gap: 4 }}>
-        <PopMenu testID="add-panel" accessibilityLabel="Add panel" items={PANEL_TYPES.map((t) => ({ id: t, label: `${t[0].toUpperCase()}${t.slice(1)} panel` }))} onSelect={(e) => addPanel(e.id as PanelType)}>
+        <PopMenu testID="add-panel" accessibilityLabel="Add panel" items={[...PANEL_TYPES.map((t) => ({ id: t, label: `${t[0].toUpperCase()}${t.slice(1)} panel` })), { id: "builder", label: "Builder panel (no SQL)" }]} onSelect={(e) => addPanel(e.id as PanelType | "builder")}>
           <View class="flex-row items-center rounded-md border border-border bg-background px-2.5 hover:bg-accent" style={{ gap: 6, height: 32 }}>
             <Icon name="plus" size={15} />
             <Text class="text-sm text-foreground">Add panel</Text>

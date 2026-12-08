@@ -11,7 +11,7 @@ does for day-to-day work, over the same HTTP API.
 
 | Page | What it does |
 |------|--------------|
-| **Dashboards** | Dashboards as HCL code: rows of panels (time series, stat, table, logs, bar, text) over PromQL or SQL, variables, Grafana-style macros. Edit the HCL with a live preview, problems listed by line, **Add panel** templates; **import Grafana dashboard JSON** |
+| **Dashboards** | Dashboards as HCL code: rows of panels (time series, stat, table, logs, bar, text) over PromQL, SQL or a **query builder** (no SQL), variables (including databases, tables, columns and column values), Grafana-style macros and the GreptimeDB Grafana datasource's. Edit the HCL with a live preview, problems listed by line, **Add panel** templates; **import Grafana dashboard JSON** |
 | **Metrics** | PromQL range queries, metric explorer (metric-engine names **and** every table with numeric fields, as `table{__field__="f"}`), label browser that adds matchers, time range, step, auto refresh, per-series last / min / max / mean |
 | **Logs** | Any table read as logs (time, level, message, service, trace columns found by name), message search, SQL `WHERE`, live tail, level toggles and volume histogram, line details, jump to the trace |
 | **Traces** | Search `opentelemetry_traces` by service, operation, duration, status and span attributes; waterfall with critical path, span attributes and events; service map; jump to the trace's logs |
@@ -61,13 +61,45 @@ dashboard "service-overview" {
 ```
 
 - Several queries in one panel: repeat `query { promql = "…"  legend = "{{label}}" }` blocks.
-- Panel attributes: `title`, `type`, `width`, `height`, `description`, `unit`, `decimals`, `min`, `max`, `stacked`, `thresholds`, `content` (text panels).
-- Macros: SQL takes `$__timeFilter(col)`, `$__timeFrom()`, `$__timeTo()`, `$__timeGroup(col, $__interval)`, `$__interval`; PromQL takes `$__interval`, `$__rate_interval`, `$__range`. Variables read `$name`, `${name}` or `[[name]]`; with **All** chosen, a SQL comparison with the variable drops out and PromQL reads `.*`.
+- Panel attributes: `title`, `type`, `width`, `height`, `description`, `unit`, `decimals`, `min`, `max`, `stacked`, `thresholds`, `content` (text panels), `histogram` (logs panels: log volume by level).
+- Macros: SQL takes `$__timeFilter(col)`, `$__timeFrom()`, `$__timeTo()`, `$__timeGroup(col, $__interval)`, `$__interval`, and the [GreptimeDB Grafana datasource](https://github.com/GreptimeTeam/greptimedb-grafana-datasource)'s `$__timeFilter_ms(col)`, `$__dateFilter(col)`, `$__dateTimeFilter(date, time)` (or `$__dt`), `$__fromTime`, `$__toTime`, `$__timeInterval(col)`, `$__interval_s` and `$__conditionalAll(condition, $var)` (the condition, or `1=1` when the variable is All); PromQL takes `$__interval`, `$__rate_interval`, `$__range`. Variables read `$name`, `${name}` or `[[name]]`; with **All** chosen, a SQL comparison with the variable drops out and PromQL reads `.*`.
 
 - Create nested folders from **Dashboards → New folder**. New and imported dashboards are saved in the current folder. Use the folder button beside a dashboard to move it. Existing dashboards appear at the root.
-- Set `multi = true` to select several values per variable. SQL turns `host = '$host'` into an `IN` list and PromQL turns `host="$host"` into an escaped regex matcher. Explicit formats include `${host:regex}`, `${host:sqlstring}`, `${host:csv}`, `${host:pipe}`, `${host:json}`, `${host:text}` and `${host:raw}`. Grafana imports preserve multi-select defaults.
+- Set `multi = true` to select several values per variable. SQL turns `host = '$host'` into an `IN` list and PromQL turns `host="$host"` into an escaped regex matcher. Explicit formats include `${host:regex}`, `${host:sqlstring}`, `${host:singlequote}`, `${host:doublequote}`, `${host:csv}`, `${host:pipe}`, `${host:json}`, `${host:text}` and `${host:raw}`. Grafana imports preserve multi-select defaults.
 
-**Grafana import** turns a dashboard's JSON model into this HCL: panel types, grid sizes, rows (collapsed ones too), PromQL and SQL targets, legends, units, min/max, thresholds, custom / query / constant variables, time range and refresh. It lists what it couldn't carry over (Loki or Elasticsearch queries, plugin panels, annotations, links).
+### Query builder
+
+A `builder` block describes a panel's query without SQL, as the GreptimeDB Grafana datasource's builder does. GrepDash writes the SQL, including the time filter and variables:
+
+```hcl
+panel "cpu" {
+  type = "timeseries"
+  builder {
+    table      = "host_stats"
+    time       = "greptime_timestamp"   # filtered to the dashboard's range
+    mode       = "trend"                # list, aggregate or trend (default: trend with aggregates, else list)
+    bucket     = "auto"                 # auto (the step), a duration (5m), or minute hour day week month quarter year
+    aggregates = ["avg(cpu)", "p99(latency_ms) as p99", { fn = "count" }]
+    group_by   = ["host"]
+    filters    = [{ column = "host", op = "=", value = "$host" }, { column = "dc", op = "in", value = ["us", "eu"] }]
+    order_by   = ["p99 desc"]
+    limit      = 0                      # none; a trend's LIMIT would cut across series
+    legend     = "{{host}}"
+  }
+}
+```
+
+- **Modes:** `list` shows rows as they are (`columns = [...]`, newest first). `aggregate` returns one row per group. `trend` returns one row per group and time bucket.
+- **Aggregates:** `avg`, `min`, `max`, `sum`, `count`, `count_distinct`, `stddev`, `p50`, `p90`, `p95` and `p99` (`approx_percentile_cont`).
+- **Filter operators:** `=` `!=` `<` `<=` `>` `>=` `in` `not in` `like` `not like` `contains` `matches` (`matches_term`) `is null` `is not null` `is empty` `is not empty`.
+- **Calendar buckets** truncate with `date_trunc`, as the [GreptimeDB Metabase driver](https://github.com/GreptimeTeam/greptimedb-metabase-driver) groups time. Weeks start on Monday.
+- **Add panel → Builder panel** inserts an example.
+
+### Variables
+
+Beside `values`, `query` (SQL) and `promql` (`label_values(…)`), a variable can list `databases = true` (system schemas left out), `tables = true`, `columns = "table"`, or a column's distinct values with `table = "host_stats"` and `column = "host"`.
+
+**Grafana import** turns a dashboard's JSON model into this HCL: panel types, grid sizes, rows (collapsed ones too), PromQL and SQL targets, legends, units, min/max, thresholds, custom / query / constant variables, time range and refresh. Dashboards made with the GreptimeDB Grafana datasource keep their builder queries as `builder` blocks and their guided variables (databases, tables, columns, column values). A builder query that ORs filters is imported as its raw SQL. The import lists what it couldn't carry over (Loki or Elasticsearch queries, plugin panels, annotations, links).
 
 ## Run
 
