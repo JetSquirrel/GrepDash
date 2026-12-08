@@ -79,6 +79,7 @@ nsh run .                        # desktop, hot reload
 nsh run . --target web           # browser
 nsh check .                      # type check
 nsh test .                       # headless tests, GreptimeDB stubbed
+nsh test Navigation.test.tsx --target macos   # sidebar regression tests on the real AppKit host
 nsh package . --target windows   # or macos / linux / web
 ```
 
