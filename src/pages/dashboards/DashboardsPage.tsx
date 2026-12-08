@@ -1,8 +1,9 @@
-import { Clipboard, cleanup, computed, effect, Picker, Scroll, signal, Text, untracked, View } from "nsh";
+import { AnimatedValue, Clipboard, cleanup, computed, effect, Picker, Scroll, signal, Text, untracked, View } from "nsh";
 import { PopMenu } from "../../ui/PopMenu";
 import { Editor, type EditorRef } from "nsh/base";
 import { createChartSync } from "nsh-o11y";
-import { ALL, BUILDER_TEMPLATE, dashboardToHcl, PANEL_TEMPLATES, PANEL_TYPES, parseDashboard, variableSql, type Dashboard, type PanelType, type QueryContext, type Variable } from "../../lib/dashboard";
+import { ALL, BUILDER_TEMPLATE, dashboardToHcl, PANEL_TEMPLATES, PANEL_TYPES, parseDashboard, variableSql, type Dashboard, type Panel, type PanelType, type QueryContext, type Variable } from "../../lib/dashboard";
+import { dropAt, movePanel, removePanel, resizePanel, stepDrop, type Drop, type PanelRect, type Rect, type RowRect } from "../../lib/layoutEdit";
 import { importGrafana } from "../../lib/grafana";
 import { errorMessage, promLabelValues, sqlRows } from "../../lib/greptime";
 import { formatAgo } from "../../lib/results";
@@ -11,11 +12,11 @@ import { connection } from "../../state/connection";
 import { createFolder, currentFolder, folders, dashboards, deleteDashboard, saveDashboard, summary } from "../../state/dashboards";
 import { confirmDanger } from "../../ui/confirm";
 import { Icon } from "../../ui/icons";
-import { Button, Dropdown, EmptyState, TextArea, TextField } from "../../ui/kit";
+import { Button, Dropdown, EmptyState, Segmented, TextArea, TextField } from "../../ui/kit";
 import { REFRESH, rangeSeconds, RefreshPicker, TimeRangePicker } from "../../ui/TimeRange";
 import { stepFor } from "../MetricsPage";
 import { PanelView } from "./panels";
-import { compactWorkspace, phoneLayout, WorkspaceSplit } from "../../ui/layout";
+import { compactWorkspace, phoneLayout } from "../../ui/layout";
 
 const NEW_DASHBOARD = `dashboard "new-dashboard" {
   title      = "New dashboard"
@@ -71,8 +72,28 @@ function MultiVariable(props: { variable: Variable; choices: string[]; value: st
   </PopMenu>;
 }
 
-/** A dashboard drawn: its variables and time controls, then its rows of panels. */
-function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; compact?: boolean }) {
+/** What the layout editor does with a panel dragged, resized or removed on the drawn dashboard. */
+export interface LayoutEditing {
+  move(id: string, to: Drop): void;
+  resize(id: string, width: number, height: number): void;
+  remove(id: string): void;
+}
+
+/** A view whose place on screen can be read (NSH's view ref). */
+interface Measurable {
+  measure(): Promise<{ bounds: { size: { width: number; height: number } }; pagePosition: { x: number; y: number } } | null>;
+}
+
+const rectOf = async (v: Measurable | undefined): Promise<Rect | null> => {
+  const m = await v?.measure().catch(() => null);
+  return m ? { x: m.pagePosition.x, y: m.pagePosition.y, width: m.bounds.size.width, height: m.bounds.size.height } : null;
+};
+
+/** A panel's identity for the drawn list: a move or resize keeps the same panel (and its data), a query change makes a new one. */
+const panelKey = (p: Panel) => `${p.id}:${JSON.stringify({ ...p, line: 0, endLine: 0, width: 0, height: 0 })}`;
+
+/** A dashboard drawn: its variables and time controls, then its rows of panels; with `edit`, panels drag, resize and go. */
+function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; compact?: boolean; edit?: LayoutEditing }) {
   const range = signal(props.dashboard.timeRange);
   const refresh = signal(props.dashboard.refresh);
   const tick = signal(0);
@@ -83,9 +104,12 @@ function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; c
   const collapsed = signal<Record<string, boolean>>(Object.fromEntries(props.dashboard.rows.map((r) => [r.title, r.collapsed])));
   const sync = createChartSync();
 
-  // The variables' choices, then each one's starting value.
+  // The variables' choices, then each one's starting value: again when the variables change, not when
+  // a panel moves in the layout editor.
+  const variablesKey = computed(() => JSON.stringify(props.dashboard.variables));
   effect(() => {
-    const d = props.dashboard;
+    variablesKey();
+    const d = untracked(() => props.dashboard);
     const request = ++generation;
     connection();
     untracked(async () => {
@@ -109,8 +133,9 @@ function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; c
         else v[x.name] = x.all ? ALL : x.multi ? c[x.name].slice(0, 1) : c[x.name][0] ?? "";
       }
       if (request !== generation) return;
-      choices.set(c);
-      values.set(v);
+      // Unchanged values keep the query context, so the panels do not load again.
+      if (JSON.stringify(c) !== JSON.stringify(choices())) choices.set(c);
+      if (JSON.stringify(v) !== JSON.stringify(values())) values.set(v);
     });
   });
 
@@ -125,11 +150,48 @@ function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; c
   const ctx = computed<QueryContext | null>(() => {
     tick();
     const vals = values();
-    if (props.dashboard.variables.some((v) => !(v.name in vals))) return null;
+    // The variables, not the whole dashboard: a layout edit keeps the context, and the panels' data.
+    variablesKey();
+    if (untracked(() => props.dashboard.variables).some((v) => !(v.name in vals))) return null;
     const seconds = rangeSeconds(range());
     const to = Date.now();
     return { from: to - seconds * 1000, to, step: stepFor(seconds, 240), vars: vals };
   });
+
+  // The layout editor: a panel follows the pointer while dragged and lands where it is dropped.
+  const frames = new Map<string, Measurable>();
+  const headers = new Map<string, Measurable>();
+  const dragging = signal<string | null>(null);
+  const resizing = signal<string | null>(null);
+  const dx = new AnimatedValue(0);
+  const dy = new AnimatedValue(0);
+  const rx = new AnimatedValue(0);
+  const ry = new AnimatedValue(0);
+  const drop = async (id: string, x: number, y: number) => {
+    const panels: PanelRect[] = [];
+    for (const row of props.dashboard.rows)
+      for (const p of row.panels) {
+        const r = await rectOf(frames.get(p.id));
+        if (r) panels.push({ ...r, id: p.id, row: row.title });
+      }
+    const rows: RowRect[] = [];
+    for (const row of props.dashboard.rows) {
+      const r = await rectOf(headers.get(row.title));
+      if (r && row.title) rows.push({ ...r, title: row.title });
+    }
+    const to = dropAt(panels, rows, id, x, y);
+    if (to) props.edit?.move(id, to);
+  };
+  const resize = async (p: Panel, by: { x: number; y: number }) => {
+    const r = await rectOf(frames.get(p.id));
+    if (!r) return;
+    const column = r.width / p.width;
+    props.edit?.resize(p.id, Math.round((r.width + by.x) / column), Math.round((r.height - 10 + by.y) / UNIT_LINE));
+  };
+  const step = (id: string, dir: -1 | 1) => {
+    const to = stepDrop(props.dashboard, id, dir);
+    if (to) props.edit?.move(id, to);
+  };
 
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
@@ -163,11 +225,17 @@ function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; c
         {(props.actions?.() as never) ?? null}
       </View>
       <Scroll style={{ flex: 1 }} contentStyle={{ paddingHorizontal: 11, paddingBottom: 16 }}>
-        <Each of={props.dashboard.rows}>
-          {(row) => (
+        <Each of={props.dashboard.rows} key={(r) => r.title}>
+          {(row) => {
+            // Booleans, not the row: a layout edit gives the row a new object, and reading it in these
+            // conditions would draw its panels again (and load their data again).
+            const titled = computed(() => !!row().title);
+            const open = computed(() => !collapsed()[row().title]);
+            return (
             <View>
-              {row().title ? (
+              {titled() ? (
                 <View
+                  ref={(r) => headers.set(row().title, r as unknown as Measurable)}
                   role="button"
                   accessibilityLabel={`Row ${row().title}`}
                   accessibilityState={{ expanded: !collapsed()[row().title] }}
@@ -181,19 +249,84 @@ function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; c
                   {collapsed()[row().title] ? <Text class="text-xs text-muted-foreground">{`${row().panels.length} panels`}</Text> : null}
                 </View>
               ) : null}
-              {collapsed()[row().title] ? null : (
+              {open() ? (
                 <View class="flex-row flex-wrap">
-                  <Each of={row().panels} key={(p) => `${p.id}:${p.line}`}>
+                  <Each of={row().panels} key={panelKey}>
                     {(p) => (
-                      <View style={{ width: phoneLayout() ? (p().type === "stat" ? "50%" : "100%") : `${(p().width / 24) * 100}%`, height: p().height * UNIT_LINE + 10, padding: 5 }}>
+                      <View
+                        ref={(r) => frames.set(p().id, r as unknown as Measurable)}
+                        testID={props.edit ? `frame-${p().id}` : undefined}
+                        style={{
+                          width: phoneLayout() ? (p().type === "stat" ? "50%" : "100%") : `${(p().width / 24) * 100}%`,
+                          height: p().height * UNIT_LINE + 10,
+                          padding: 5,
+                          ...(dragging() === p().id ? { transform: [{ translateX: dx }, { translateY: dy }], zIndex: 20, opacity: 0.85 } : {}),
+                        }}
+                      >
                         <PanelView panel={p()} ctx={ctx} conn={connection} tick={tick} sync={sync} />
+                        {props.edit ? (
+                          <View
+                            testID={`drag-${p().id}`}
+                            role="button"
+                            accessibilityLabel={`Move ${p().title || p().id}`}
+                            accessibilityHint="Drag to move; Alt+Left and Alt+Right move it one place"
+                            accessibilityActions={[{ name: "moveEarlier", label: "Move earlier" }, { name: "moveLater", label: "Move later" }]}
+                            onAccessibilityAction={(e) => step(p().id, e.actionName === "moveEarlier" ? -1 : 1)}
+                            onKeyDown={(e) => {
+                              if (!e.modifiers.alt) return;
+                              if (e.key === "ArrowLeft" || e.key === "ArrowUp") step(p().id, -1);
+                              if (e.key === "ArrowRight" || e.key === "ArrowDown") step(p().id, 1);
+                            }}
+                            pan={{ x: dx, y: dy }}
+                            onPanStart={() => dragging.set(p().id)}
+                            onPanEnd={(e) => {
+                              const id = p().id;
+                              void (e.cancelled ? Promise.resolve() : drop(id, e.origin.x + e.translation.x, e.origin.y + e.translation.y)).finally(() => {
+                                dragging.set(null);
+                                dx.set(0);
+                                dy.set(0);
+                              });
+                            }}
+                            class={`absolute flex-row items-center rounded-t-lg ${dragging() === p().id ? "bg-accent" : "hover:bg-accent/70"}`}
+                            style={{ top: 5, left: 5, right: 5, height: 30, paddingHorizontal: 6, gap: 4, justifyContent: "flex-end", cursor: "grab" }}
+                          >
+                            <Icon name="grip" size={14} color="muted-foreground" />
+                            <Button icon="x" size="sm" variant="ghost" hint={`Remove ${p().title || p().id}`} onPress={() => props.edit?.remove(p().id)} testID={`remove-${p().id}`} />
+                          </View>
+                        ) : null}
+                        {props.edit && !phoneLayout() ? (
+                          <View
+                            testID={`resize-${p().id}`}
+                            accessibilityLabel={`Resize ${p().title || p().id}`}
+                            pan={{ x: rx, y: ry }}
+                            onPanStart={() => resizing.set(p().id)}
+                            onPanEnd={(e) => {
+                              const panel = p();
+                              void (e.cancelled ? Promise.resolve() : resize(panel, e.translation)).finally(() => {
+                                resizing.set(null);
+                                rx.set(0);
+                                ry.set(0);
+                              });
+                            }}
+                            class={`absolute rounded-br-lg border-b-2 border-r-2 ${resizing() === p().id ? "border-primary" : "border-muted-foreground/50 hover:border-primary"}`}
+                            style={{
+                              right: 7,
+                              bottom: 7,
+                              width: 14,
+                              height: 14,
+                              cursor: "nwse-resize",
+                              ...(resizing() === p().id ? { transform: [{ translateX: rx }, { translateY: ry }] } : {}),
+                            }}
+                          />
+                        ) : null}
                       </View>
                     )}
                   </Each>
                 </View>
-              )}
+              ) : null}
             </View>
-          )}
+            );
+          }}
         </Each>
       </Scroll>
     </View>
@@ -300,17 +433,66 @@ function EditView(props: { key_: string | null; notes?: string[] }) {
 
   const problems = () => [...parsed().errors.map((e) => ({ ...e, kind: "error" as const })), ...parsed().warnings.map((w) => ({ ...w, kind: "warning" as const }))];
 
-  const preview = signal(false);
-  const source = () => (
-    <View style={{ flex: 1 }}>
-      <View class="flex-row flex-wrap items-center border-b border-border" style={{ minHeight: 44, paddingHorizontal: 8, paddingVertical: 4, gap: 4 }}>
-        <PopMenu testID="add-panel" accessibilityLabel="Add panel" items={[...PANEL_TYPES.map((t) => ({ id: t, label: `${t[0].toUpperCase()}${t.slice(1)} panel` })), { id: "builder", label: "Builder panel (no SQL)" }]} onSelect={(e) => addPanel(e.id as PanelType | "builder")}>
-          <View class="flex-row items-center rounded-md border border-border bg-background px-2.5 hover:bg-accent" style={{ gap: 6, height: 32 }}>
-            <Icon name="plus" size={15} />
-            <Text class="text-sm text-foreground">Add panel</Text>
-            <Icon name="chevronDown" size={12} />
-          </View>
-        </PopMenu>
+  // Graph: the dashboard drawn, its panels dragged, resized and removed. Code: its HCL. Each edit in the
+  // graph is written into the HCL at once, as a text edit that keeps the rest of the file as it was.
+  const view = signal<"graph" | "code">("graph");
+  const history: string[] = [];
+  const undoable = signal(0);
+  const showView = (v: "graph" | "code") => {
+    if (debounce !== undefined) clearTimeout(debounce);
+    parsed.set(parseDashboard(text()));
+    view.set(v);
+  };
+  const changeLayout = (next: string | null, done: string) => {
+    if (next === null || next === text()) return;
+    history.push(text());
+    undoable.set(history.length);
+    text.set(next);
+    parsed.set(parseDashboard(next));
+    toast(done, "success");
+  };
+  const undo = () => {
+    const previous = history.pop();
+    undoable.set(history.length);
+    if (previous === undefined) return;
+    text.set(previous);
+    parsed.set(parseDashboard(previous));
+  };
+  const titleOf = (id: string) => parsed().dashboard?.rows.flatMap((r) => r.panels).find((p) => p.id === id)?.title || id;
+  const layout: LayoutEditing = {
+    move: (id, to) => changeLayout(movePanel(text(), id, to), `Moved ${titleOf(id)}`),
+    resize: (id, width, height) => changeLayout(resizePanel(text(), id, width, height), `${titleOf(id)}: ${Math.min(24, Math.max(2, width))} of 24 columns wide, ${Math.max(2, height)} high`),
+    remove: (id) => changeLayout(removePanel(text(), id), `Removed ${titleOf(id)}`),
+  };
+  const readable = computed(() => !!parsed().dashboard && !parsed().errors.length);
+  const gotoLine = (line: number) => {
+    if (view() === "code") return goto(line);
+    showView("code");
+    setTimeout(() => goto(line), 0);
+  };
+
+  const toolbar = () => (
+    <View class="flex-row flex-wrap items-center border-b border-border" style={{ minHeight: 44, paddingHorizontal: 8, paddingVertical: 4, gap: 4 }}>
+      <PopMenu testID="add-panel" accessibilityLabel="Add panel" items={[...PANEL_TYPES.map((t) => ({ id: t, label: `${t[0].toUpperCase()}${t.slice(1)} panel` })), { id: "builder", label: "Builder panel (no SQL)" }]} onSelect={(e) => addPanel(e.id as PanelType | "builder")}>
+        <View class="flex-row items-center rounded-md border border-border bg-background px-2.5 hover:bg-accent" style={{ gap: 6, height: 32 }}>
+          <Icon name="plus" size={15} />
+          <Text class="text-sm text-foreground">Add panel</Text>
+          <Icon name="chevronDown" size={12} />
+        </View>
+      </PopMenu>
+      <Segmented<"graph" | "code">
+        value={view()}
+        options={[
+          { value: "graph", label: "Graph", icon: "panel" },
+          { value: "code", label: "Code", icon: "code" },
+        ]}
+        onChange={showView}
+        testID="dash-view"
+      />
+      {view() === "graph" ? (
+        <Button icon="history" label={compactWorkspace() ? undefined : "Undo"} variant="ghost" disabled={!undoable()} hint="Undo the last layout change" onPress={undo} testID="dash-undo" />
+      ) : null}
+      {view() === "code" ? (
         <Button
           icon="format"
           variant="ghost"
@@ -320,56 +502,75 @@ function EditView(props: { key_: string | null; notes?: string[] }) {
             if (r.dashboard && !r.errors.length) onChange(dashboardToHcl(r.dashboard));
           }}
         />
-        <Button icon="copy" variant="ghost" hint="Copy HCL" onPress={() => void Clipboard.writeText(text()).then(() => toast("Copied HCL", "success"))} />
-        <View style={{ flex: 1 }} />
-        {compactWorkspace() ? <Button icon="monitor" variant="outline" hint="Preview dashboard" onPress={() => preview.set(true)} testID="dash-preview" /> : null}
-        <Button label={compactWorkspace() ? undefined : "Cancel"} icon={compactWorkspace() ? "x" : undefined} accessibilityLabel="Cancel" variant="ghost" onPress={() => mode.set(props.key_ ? { kind: "view", key: props.key_ } : { kind: "list" })} testID="dash-cancel" />
-        <Button label="Save" icon="save" variant="primary" onPress={save} testID="dash-save" />
-      </View>
+      ) : null}
+      <Button icon="copy" variant="ghost" hint="Copy HCL" onPress={() => void Clipboard.writeText(text()).then(() => toast("Copied HCL", "success"))} />
+      <View style={{ flex: 1 }} />
+      <Button label={compactWorkspace() ? undefined : "Cancel"} icon={compactWorkspace() ? "x" : undefined} accessibilityLabel="Cancel" variant="ghost" onPress={() => mode.set(props.key_ ? { kind: "view", key: props.key_ } : { kind: "list" })} testID="dash-cancel" />
+      <Button label="Save" icon="save" variant="primary" onPress={save} testID="dash-save" />
+    </View>
+  );
+
+  const problemsBar = () => (
+    <View class="border-t border-border" style={{ maxHeight: 140 }}>
+      {problems().length ? (
+        <Scroll style={{ maxHeight: 140 }}>
+          <Each of={problems()}>
+            {(pr) => (
+              <View role="button" accessibilityLabel={pr().message} onPress={() => gotoLine(pr().line)} class="flex-row items-center px-3 py-1 hover:bg-accent" style={{ gap: 8 }} testID={`problem-${pr().kind}`}>
+                <Icon name="alert" size={13} color={pr().kind === "error" ? "destructive" : "warning"} />
+                <Text class="font-mono text-xs text-muted-foreground" style={{ width: 52 }}>{`line ${pr().line}`}</Text>
+                <Text class="text-xs text-foreground" style={{ flex: 1 }}>
+                  {pr().message}
+                </Text>
+              </View>
+            )}
+          </Each>
+        </Scroll>
+      ) : (
+        <View class="flex-row items-center px-3" style={{ gap: 6, height: 28 }}>
+          <Icon name="check" size={13} color="success" />
+          <Text class="text-xs text-muted-foreground">No problems</Text>
+          {view() === "graph" ? (
+            <Text class="text-xs text-muted-foreground" style={{ flex: 1, numberOfLines: 1 }}>
+              · Drag a panel's header to move it, its corner to resize it
+            </Text>
+          ) : null}
+        </View>
+      )}
+    </View>
+  );
+
+  const graph = () => (
+    <View style={{ flex: 1, minHeight: 0 }}>
+      {readable() ? (
+        <DashboardView dashboard={parsed().dashboard!} edit={layout} />
+      ) : (
+        <EmptyState
+          icon="alert"
+          title="The dashboard shows once its HCL reads"
+          hint={parsed().errors[0] ? `line ${parsed().errors[0].line}: ${parsed().errors[0].message}` : undefined}
+          action={<Button label="Show the code" icon="code" variant="primary" onPress={() => gotoLine(parsed().errors[0]?.line ?? 1)} testID="dash-show-code" />}
+        />
+      )}
+    </View>
+  );
+
+  return (
+    <View style={{ flex: 1 }}>
+      {toolbar()}
       {props.notes?.length ? (
         <View class="border-b border-border bg-warning/10" style={{ padding: 10, gap: 3 }} testID="import-notes">
           <Text class="text-xs font-medium text-foreground">Imported from Grafana. Not carried over:</Text>
           <Each of={props.notes}>{(n) => <Text class="text-xs text-muted-foreground">{`· ${n()}`}</Text>}</Each>
         </View>
       ) : null}
-      <Editor testID="dash-hcl" accessibilityLabel="Dashboard HCL" ref={(r) => (editor = r)} language="hcl" value={text()} onChange={(e) => onChange(e.value)} fontSize={13} softWrap={compactWorkspace()} style={{ flex: 1 }} />
-      <View class="border-t border-border" style={{ maxHeight: 140 }}>
-        {problems().length ? (
-          <Scroll style={{ maxHeight: 140 }}>
-            <Each of={problems()}>
-              {(pr) => (
-                <View role="button" accessibilityLabel={pr().message} onPress={() => goto(pr().line)} class="flex-row items-center px-3 py-1 hover:bg-accent" style={{ gap: 8 }} testID={`problem-${pr().kind}`}>
-                  <Icon name="alert" size={13} color={pr().kind === "error" ? "destructive" : "warning"} />
-                  <Text class="font-mono text-xs text-muted-foreground" style={{ width: 52 }}>{`line ${pr().line}`}</Text>
-                  <Text class="text-xs text-foreground" style={{ flex: 1 }}>
-                    {pr().message}
-                  </Text>
-                </View>
-              )}
-            </Each>
-          </Scroll>
-        ) : (
-          <View class="flex-row items-center px-3" style={{ gap: 6, height: 28 }}>
-            <Icon name="check" size={13} color="success" />
-            <Text class="text-xs text-muted-foreground">No problems</Text>
-          </View>
-        )}
-      </View>
+      {view() === "graph" ? (
+        graph()
+      ) : (
+        <Editor testID="dash-hcl" accessibilityLabel="Dashboard HCL" ref={(r) => (editor = r)} language="hcl" value={text()} onChange={(e) => onChange(e.value)} fontSize={13} softWrap={compactWorkspace()} style={{ flex: 1 }} />
+      )}
+      {problemsBar()}
     </View>
-  );
-  const rendered = () => (
-    <View style={{ flex: 1, minHeight: 0 }}>
-      {compactWorkspace() ? <View style={{ alignSelf: "flex-start", padding: 6 }}><Button label="Editor" icon="chevronLeft" variant="ghost" onPress={() => preview.set(false)} testID="dash-preview-back" /></View> : null}
-        {parsed().dashboard ? (
-          <DashboardView dashboard={parsed().dashboard!} />
-        ) : (
-          <EmptyState icon="alert" title="The preview shows once the HCL reads" hint={parsed().errors[0] ? `line ${parsed().errors[0].line}: ${parsed().errors[0].message}` : undefined} />
-        )}
-    </View>
-  );
-
-  return (
-    <WorkspaceSplit side={source()} main={rendered()} size={520} minSide={350} minMain={390} compactSide={!preview()} compactMain={preview()} />
   );
 }
 

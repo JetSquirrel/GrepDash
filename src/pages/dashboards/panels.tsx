@@ -193,13 +193,18 @@ export function PanelView(props: { panel: Panel; ctx: () => QueryContext | null;
   const error = signal<string | null>(null);
   const loading = signal(false);
   let run = 0;
+  // What the last load asked for: a panel moved or resized in the layout editor asks for the same again.
+  let asked: { ctx: QueryContext; conn: Connection; tick: number; query: string } | null = null;
 
   effect(() => {
     const ctx = props.ctx();
     const c = props.conn();
-    props.tick();
+    const tick = props.tick();
     const p = props.panel;
     if (!ctx || p.type === "text") return;
+    const query = JSON.stringify([p.type, p.queries]);
+    if (asked && asked.ctx === ctx && asked.conn === c && asked.tick === tick && asked.query === query) return;
+    asked = { ctx, conn: c, tick, query };
     untracked(async () => {
       const id = ++run;
       loading.set(true);
