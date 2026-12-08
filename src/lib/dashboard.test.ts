@@ -1,5 +1,6 @@
 import { expect, test } from "nsh/test";
-import { ALL, dashboardToHcl, EXAMPLE_DASHBOARD, expandPromql, expandSql, legendName, PANEL_TEMPLATES, PANEL_TYPES, parseDashboard, variablesIn } from "./dashboard";
+import { ALL, BUILDER_TEMPLATE, dashboardToHcl, EXAMPLE_DASHBOARD, expandPromql, expandSql, legendName, PANEL_TEMPLATES, PANEL_TYPES, parseDashboard, variablesIn, variableSql } from "./dashboard";
+import { builderSql, checkBuilder, type QueryBuilder } from "./builder";
 import { grafanaRange, importGrafana } from "./grafana";
 import { HclError, parseHcl, writeHcl } from "./hcl";
 
@@ -86,7 +87,7 @@ test("dashboard mistakes are reported on their lines", () => {
   expect(r.errors).toEqual([
     { message: 'panel "a": type must be one of timeseries, stat, table, logs, bar, text', line: 4 },
     { message: 'two panels are named "a"', line: 7 },
-    { message: 'panel "b": no query (promql = …, sql = …, or query { … })', line: 11 },
+    { message: 'panel "b": no query (promql = …, sql = …, query { … } or builder { … })', line: 11 },
     { message: "time_range must be one of 5m, 15m, 30m, 1h, 3h, 6h, 12h, 24h, 2d, 7d, 30d", line: 2 },
   ]);
   expect(r.warnings).toEqual([{ message: 'panel "a": unknown attribute colour', line: 9 }]);
@@ -214,4 +215,219 @@ test("Grafana's relative ranges map to the nearest offered", () => {
   expect(grafanaRange("2024-01-01")).toBe("1h");
   expect(() => importGrafana("{")).toThrow(/^Not JSON/);
   expect(() => importGrafana('{"title": "x"}')).toThrow("No panels: this is not a Grafana dashboard's JSON");
+});
+
+// ---------------------------------------------------------------- the GreptimeDB Grafana datasource's dialect
+
+const CTX = { from: Date.UTC(2026, 0, 1, 10), to: Date.UTC(2026, 0, 2, 10), step: 60, vars: { host: ["web-1", "o'b"] as string | string[], env: "prod", region: ALL } };
+const FROM = `to_timestamp_millis(${Date.UTC(2026, 0, 1, 10)})`;
+const TO = `to_timestamp_millis(${Date.UTC(2026, 0, 2, 10)})`;
+
+test("the GreptimeDB Grafana datasource's macros expand", () => {
+  expect(expandSql("SELECT $__timeInterval(ts) AS t, count(*) FROM x WHERE $__timeFilter_ms(ts) GROUP BY 1", CTX)).toBe(
+    `SELECT date_bin('60 seconds'::INTERVAL, ts) AS t, count(*) FROM x WHERE ts >= ${FROM} AND ts <= ${TO} GROUP BY 1`,
+  );
+  expect(expandSql(`$__timeInterval_ms("ts")`, CTX)).toBe(`date_bin('60 seconds'::INTERVAL, "ts")`);
+  expect(expandSql("ts BETWEEN $__fromTime AND $__toTime_ms", CTX)).toBe(`ts BETWEEN ${FROM} AND ${TO}`);
+  expect(expandSql("$__dateFilter(d)", CTX)).toBe("d >= '2026-01-01' AND d <= '2026-01-02'");
+  expect(expandSql("$__dt(d, ts)", CTX)).toBe(`(d >= '2026-01-01' AND d <= '2026-01-02') AND (ts >= ${FROM} AND ts <= ${TO})`);
+  expect(expandSql("$__interval_s", CTX)).toBe("60");
+});
+
+test("$__conditionalAll keeps its condition, or drops it for All", () => {
+  expect(expandSql("WHERE $__conditionalAll(host IN (${host:singlequote}), $host) AND $__conditionalAll(region = '$region', $region)", CTX)).toBe(
+    "WHERE host IN ('web-1','o''b') AND 1=1",
+  );
+  expect(expandSql("WHERE $__conditionalAll(f(a, b) > 1, $env)", CTX)).toBe("WHERE f(a, b) > 1");
+  expect(expandSql("WHERE $__conditionalAll(x = 1, $empty)", { ...CTX, vars: { empty: [] } })).toBe("WHERE 1=1");
+  expect(expandSql("x IN (${host:doublequote})", CTX)).toBe(`x IN ("web-1","o'b")`);
+});
+
+test("guided variables: databases, tables, columns, column values", () => {
+  const d = parseDashboard(`dashboard "v" {
+  variable "db" { databases = true }
+  variable "t" { tables = true }
+  variable "c" { columns = "host_stats" }
+  variable "host" {
+    table = "metrics.host_stats"
+    column = "host"
+    multi = true
+  }
+  variable "bad" { table = "x" }
+  variable "both" {
+    values = ["a"]
+    tables = true
+  }
+  panel "p" { promql = "up" }
+}`);
+  expect(d.errors.map((e) => e.message)).toEqual(['variable "bad": table and column go together (the column\'s distinct values)', 'variable "both": give only one source of choices']);
+  const [db, t, c, host] = d.dashboard!.variables;
+  expect(variableSql(db, "public")).toBe("SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('greptime_private', 'information_schema', 'pg_catalog') ORDER BY schema_name");
+  expect(variableSql(t, "public")).toBe("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name");
+  expect(variableSql(c, "public")).toBe("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'host_stats' ORDER BY ordinal_position");
+  expect(variableSql(host, "public")).toBe(`SELECT DISTINCT "host" AS value FROM "metrics"."host_stats" WHERE "host" IS NOT NULL ORDER BY value LIMIT 1000`);
+  // They survive a round trip.
+  expect(parseDashboard(dashboardToHcl(d.dashboard!)).dashboard!.variables.slice(0, 4)).toEqual(d.dashboard!.variables.slice(0, 4));
+});
+
+const builder = (b: Partial<QueryBuilder>): QueryBuilder => ({ table: "host_stats", mode: "list", bucket: "auto", columns: [], aggregates: [], groupBy: [], filters: [], orderBy: [], limit: 0, ...b });
+
+test("the builder writes trend, aggregate and list SQL that the macros expand", () => {
+  const trend = builder({ mode: "trend", time: "ts", aggregates: [{ fn: "avg", column: "cpu" }, { fn: "p99", column: "latency" }], groupBy: ["host"], filters: [{ column: "host", op: "=", value: "$host" }] });
+  expect(builderSql(trend)).toBe(
+    `SELECT $__timeGroup("ts", $__interval) AS "time", "host", avg("cpu") AS "avg_cpu", approx_percentile_cont("latency", 0.99) AS "p99_latency"\nFROM "host_stats"\nWHERE $__timeFilter("ts")\n  AND "host" = '$host'\nGROUP BY 1, 2\nORDER BY "time"`,
+  );
+  expect(expandSql(builderSql(trend), CTX)).toContain(`SELECT date_bin('60 seconds'::INTERVAL, "ts") AS "time"`);
+  expect(expandSql(builderSql(trend), CTX)).toContain(`"host" IN ('web-1','o''b')`);
+  expect(builderSql({ ...trend, bucket: "week" })).toContain(`date_trunc('week', "ts") AS "time"`);
+  expect(builderSql({ ...trend, bucket: "5m" })).toContain(`date_bin('5 minutes'::INTERVAL, "ts") AS "time"`);
+
+  const agg = builder({ mode: "aggregate", aggregates: [{ fn: "count" }, { fn: "count_distinct", column: "user", alias: "users" }], groupBy: ["service"], orderBy: [{ column: "count", desc: true }], limit: 10 });
+  expect(builderSql(agg)).toBe(`SELECT "service", count(*) AS "count", count(DISTINCT "user") AS "users"\nFROM "host_stats"\nGROUP BY 1\nORDER BY "count" DESC\nLIMIT 10`);
+
+  const list = builder({
+    table: "logs.app_logs",
+    time: "ts",
+    columns: ["level", "message"],
+    filters: [
+      { column: "level", op: "in", value: ["error", "warn"] },
+      { column: "message", op: "contains", value: "50%_off" },
+      { column: "message", op: "matches", value: "timeout" },
+      { column: "latency", op: ">=", value: 250 },
+      { column: "trace_id", op: "is not empty" },
+    ],
+    limit: 100,
+  });
+  expect(builderSql(list)).toBe(
+    [
+      `SELECT "ts", "level", "message"`,
+      `FROM "logs"."app_logs"`,
+      `WHERE $__timeFilter("ts")`,
+      `  AND "level" IN ('error', 'warn')`,
+      `  AND "message" LIKE '%50\\%\\_off%'`,
+      `  AND matches_term("message", 'timeout')`,
+      `  AND "latency" >= 250`,
+      `  AND "trace_id" != ''`,
+      `ORDER BY "ts" DESC`,
+      `LIMIT 100`,
+    ].join("\n"),
+  );
+});
+
+test("the builder says what is missing", () => {
+  expect(checkBuilder(builder({ table: "", mode: "trend", aggregates: [] }))).toEqual(["table is required", "trend mode needs time, the column to bucket", "trend mode needs at least one aggregate"]);
+  expect(checkBuilder(builder({ aggregates: [{ fn: "avg" }] }))).toEqual(['aggregates need mode = "aggregate" or "trend"', "avg needs a column"]);
+  expect(checkBuilder(builder({ filters: [{ column: "a", op: "in", value: "x" }, { column: "b", op: "=" }] }))).toEqual(["filter on a (in) takes a list, or a variable", "filter on b (=) needs a value"]);
+  expect(checkBuilder(builder({ mode: "trend", time: "ts", aggregates: [{ fn: "count" }], bucket: "fortnight" }))[0]).toMatch(/^bucket must be auto/);
+});
+
+test("builder blocks parse, default their mode, report problems by line, and round-trip", () => {
+  const src = `dashboard "b" {
+  panel "cpu" {
+    builder {
+      table      = "host_stats"
+      time       = "ts"
+      aggregates = ["avg(cpu)", "count(*) as n", { fn = "p95", column = "latency" }]
+      group_by   = ["host"]
+      filters    = [{ column = "host", op = "in", value = ["a", "b"] }, { column = "dc", op = "is null" }]
+      order_by   = ["n desc"]
+      legend     = "{{host}}"
+    }
+  }
+  panel "logs" {
+    type      = "logs"
+    histogram = true
+    builder {
+      table = "app_logs"
+      time  = "ts"
+      limit = 200
+    }
+  }
+}`;
+  const r = parseDashboard(src);
+  expect(r.errors).toEqual([]);
+  const [cpu, logs] = r.dashboard!.rows[0].panels;
+  const b = cpu.queries[0].builder!;
+  expect([b.mode, b.time, b.bucket]).toEqual(["trend", "ts", "auto"]);
+  expect(b.aggregates).toEqual([{ fn: "avg", column: "cpu", alias: undefined }, { fn: "count", column: undefined, alias: "n" }, { fn: "p95", column: "latency", alias: undefined }]);
+  expect(b.filters).toEqual([{ column: "host", op: "in", value: ["a", "b"] }, { column: "dc", op: "is null", value: undefined }]);
+  expect(b.orderBy).toEqual([{ column: "n", desc: true }]);
+  expect(cpu.queries[0].legend).toBe("{{host}}");
+  expect([logs.histogram, logs.queries[0].builder!.mode, logs.queries[0].builder!.limit]).toEqual([true, "list", 200]);
+  const again = parseDashboard(dashboardToHcl(r.dashboard!));
+  expect(again.errors).toEqual([]);
+  expect(again.dashboard!.rows[0].panels.map((p) => [p.queries, p.histogram])).toEqual(r.dashboard!.rows[0].panels.map((p) => [p.queries, p.histogram]));
+
+  const bad = parseDashboard(`dashboard "b" {\n  panel "x" {\n    builder {\n      mode = "trend"\n      aggregates = ["avg(cpu)", "nonsense"]\n    }\n  }\n}`);
+  expect(bad.errors.map((e) => [e.line, e.message])).toEqual([
+    [5, 'panel "x" builder: an aggregate is "avg(cpu)", "count(*)" or { fn = "avg", column = "cpu" }'],
+    [3, 'panel "x" builder: table is required'],
+    [3, 'panel "x" builder: trend mode needs time, the column to bucket'],
+  ]);
+  expect(parseDashboard(`dashboard "t" {\n${BUILDER_TEMPLATE("b1")}\n}`).errors).toEqual([]);
+});
+
+test("a dashboard made with the GreptimeDB Grafana datasource imports its builder queries and guided variables", () => {
+  const r = importGrafana(
+    JSON.stringify({
+      title: "Greptime",
+      panels: [
+        {
+          type: "timeseries",
+          title: "CPU",
+          targets: [
+            {
+              editorType: "builder",
+              rawSql: "SELECT …",
+              builderOptions: {
+                database: "public",
+                table: "host_stats",
+                queryType: "timeseries",
+                mode: "trend",
+                columns: [{ name: "greptime_timestamp", hint: "time" }],
+                aggregates: [{ aggregateType: "avg", column: "cpu", alias: "cpu" }],
+                groupBy: ["host"],
+                filters: [
+                  { key: "greptime_timestamp", operator: "WITH IN DASHBOARD TIME RANGE", condition: "AND" },
+                  { key: "host", operator: "IN", value: ["web-1", "web-2"], condition: "AND" },
+                ],
+                orderBy: [],
+              },
+            },
+          ],
+        },
+        { type: "table", title: "Raw", targets: [{ editorType: "sql", rawSql: "SELECT * FROM t WHERE $__timeFilter(ts) AND $__conditionalAll(host IN (${host:singlequote}), $host)" }] },
+        { type: "table", title: "Or", targets: [{ editorType: "builder", rawSql: "SELECT 1", builderOptions: { table: "t", mode: "list", filters: [{ key: "a", operator: "=", value: "1", condition: "OR" }] } }] },
+      ],
+      templating: {
+        list: [
+          { name: "host", type: "query", multi: true, includeAll: true, query: { queryType: "columnValues", database: "public", table: "host_stats", column: "host" } },
+          { name: "tbl", type: "query", query: { queryType: "tables" } },
+          { name: "q", type: "query", query: { queryType: "sql", rawSql: "SELECT DISTINCT dc FROM host_stats" } },
+        ],
+      },
+    }),
+  );
+  const [cpu, raw, or] = r.dashboard.rows[0].panels;
+  expect(cpu.queries[0].builder).toEqual({
+    table: "public.host_stats",
+    mode: "trend",
+    time: "greptime_timestamp",
+    bucket: "auto",
+    columns: [],
+    aggregates: [{ fn: "avg", column: "cpu", alias: "cpu" }],
+    groupBy: ["host"],
+    filters: [{ column: "host", op: "in", value: ["web-1", "web-2"] }],
+    orderBy: [],
+    limit: 0,
+  });
+  expect(raw.queries[0].sql).toContain("$__conditionalAll");
+  expect(or.queries).toEqual([{ sql: "SELECT 1", legend: undefined }]);
+  expect(r.notes).toContain(`"Or": the builder ORs filters, which GrepDash's builder does not; its raw SQL was used`);
+  expect(r.dashboard.variables.map((v) => [v.name, v.table, v.column, v.tables, v.query])).toEqual([
+    ["host", "public.host_stats", "host", undefined, undefined],
+    ["tbl", undefined, undefined, true, undefined],
+    ["q", undefined, undefined, undefined, "SELECT DISTINCT dc FROM host_stats"],
+  ]);
+  expect(parseDashboard(dashboardToHcl(r.dashboard)).errors).toEqual([]);
 });

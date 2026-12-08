@@ -1,5 +1,6 @@
 import { Canvas, cleanup, computed, effect, signal, Text, token, untracked, View } from "nsh";
 import { LogView, TimeSeriesChart, formatValue, type ArrayData, type ChartSync, type LogEntry, type SeriesOptions, type Unit } from "nsh-o11y";
+import { builderSql } from "../../lib/builder";
 import { expandPromql, expandSql, legendName, type Panel, type PanelQuery, type QueryContext } from "../../lib/dashboard";
 import { errorMessage, isNumericType, promRange, sql, timestampScale, type Connection, type Records } from "../../lib/greptime";
 import { chartFromRecords, formatNumber, seriesLabel } from "../../lib/results";
@@ -38,7 +39,7 @@ export async function runPanelQuery(c: Connection, q: PanelQuery, ctx: QueryCont
       })),
     };
   }
-  const r = await sql(c, expandSql(q.sql ?? "", ctx));
+  const r = await sql(c, expandSql(q.builder ? builderSql(q.builder) : (q.sql ?? ""), ctx));
   const records = (r.outputs.find((o) => o.kind === "records") as Records | undefined) ?? null;
   if (!records) return { records: null, series: [] };
   const chart = chartFromRecords(records.columns, records.rows, MAX_SERIES);
@@ -280,7 +281,7 @@ export function PanelView(props: { panel: Panel; ctx: () => QueryContext | null;
     }
     if (t === "logs") {
       const entries = d.records ? logEntries(d.records) : [];
-      return entries.length ? <LogView data={entries} toolbar={false} histogram={false} style={{ flex: 1 }} testID={`logs-${p().id}`} /> : <Empty />;
+      return entries.length ? <LogView data={entries} toolbar={false} histogram={!!p().histogram} histogramHeight={64} style={{ flex: 1 }} testID={`logs-${p().id}`} /> : <Empty />;
     }
     // table
     if (d.records) return <ResultTable columns={d.records.columns} rows={d.records.rows} compact testID={`table-${p().id}`} />;

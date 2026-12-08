@@ -11,7 +11,7 @@ does for day-to-day work, over the same HTTP API.
 
 | Page | What it does |
 |------|--------------|
-| **Dashboards** | Dashboards as HCL code: rows of panels (time series, stat, table, logs, bar, text) over PromQL or SQL, variables, Grafana-style macros. Edit the HCL with a live preview, problems listed by line, **Add panel** templates; **import Grafana dashboard JSON** |
+| **Dashboards** | Dashboards as HCL code: rows of panels (time series, stat, table, logs, bar, text) over PromQL, SQL or a **query builder** (no SQL), variables (including databases, tables, columns and column values), Grafana-style macros and the GreptimeDB Grafana datasource's. Edit the HCL with a live preview, problems listed by line, **Add panel** templates; **import Grafana dashboard JSON** |
 | **Metrics** | PromQL range queries, metric explorer (metric-engine names **and** every table with numeric fields, as `table{__field__="f"}`), label browser that adds matchers, time range, step, auto refresh, per-series last / min / max / mean |
 | **Logs** | Any table read as logs (time, level, message, service, trace columns found by name), message search, SQL `WHERE`, live tail, level toggles and volume histogram, line details, jump to the trace |
 | **Traces** | Search `opentelemetry_traces` by service, operation, duration, status and span attributes; waterfall with critical path, span attributes and events; service map; jump to the trace's logs |
@@ -61,13 +61,45 @@ dashboard "service-overview" {
 ```
 
 - Several queries in one panel: repeat `query { promql = "…"  legend = "{{label}}" }` blocks.
-- Panel attributes: `title`, `type`, `width`, `height`, `description`, `unit`, `decimals`, `min`, `max`, `stacked`, `thresholds`, `content` (text panels).
-- Macros: SQL takes `$__timeFilter(col)`, `$__timeFrom()`, `$__timeTo()`, `$__timeGroup(col, $__interval)`, `$__interval`; PromQL takes `$__interval`, `$__rate_interval`, `$__range`. Variables read `$name`, `${name}` or `[[name]]`; with **All** chosen, a SQL comparison with the variable drops out and PromQL reads `.*`.
+- Panel attributes: `title`, `type`, `width`, `height`, `description`, `unit`, `decimals`, `min`, `max`, `stacked`, `thresholds`, `content` (text panels), `histogram` (logs panels: log volume by level).
+- Macros: SQL takes `$__timeFilter(col)`, `$__timeFrom()`, `$__timeTo()`, `$__timeGroup(col, $__interval)`, `$__interval`, and the [GreptimeDB Grafana datasource](https://github.com/GreptimeTeam/greptimedb-grafana-datasource)'s `$__timeFilter_ms(col)`, `$__dateFilter(col)`, `$__dateTimeFilter(date, time)` (or `$__dt`), `$__fromTime`, `$__toTime`, `$__timeInterval(col)`, `$__interval_s` and `$__conditionalAll(condition, $var)` (the condition, or `1=1` when the variable is All); PromQL takes `$__interval`, `$__rate_interval`, `$__range`. Variables read `$name`, `${name}` or `[[name]]`; with **All** chosen, a SQL comparison with the variable drops out and PromQL reads `.*`.
 
 - Create nested folders from **Dashboards → New folder**. New and imported dashboards are saved in the current folder. Use the folder button beside a dashboard to move it. Existing dashboards appear at the root.
-- Set `multi = true` to select several values per variable. SQL turns `host = '$host'` into an `IN` list and PromQL turns `host="$host"` into an escaped regex matcher. Explicit formats include `${host:regex}`, `${host:sqlstring}`, `${host:csv}`, `${host:pipe}`, `${host:json}`, `${host:text}` and `${host:raw}`. Grafana imports preserve multi-select defaults.
+- Set `multi = true` to select several values per variable. SQL turns `host = '$host'` into an `IN` list and PromQL turns `host="$host"` into an escaped regex matcher. Explicit formats include `${host:regex}`, `${host:sqlstring}`, `${host:singlequote}`, `${host:doublequote}`, `${host:csv}`, `${host:pipe}`, `${host:json}`, `${host:text}` and `${host:raw}`. Grafana imports preserve multi-select defaults.
 
-**Grafana import** turns a dashboard's JSON model into this HCL: panel types, grid sizes, rows (collapsed ones too), PromQL and SQL targets, legends, units, min/max, thresholds, custom / query / constant variables, time range and refresh. It lists what it couldn't carry over (Loki or Elasticsearch queries, plugin panels, annotations, links).
+### Query builder
+
+A `builder` block describes a panel's query without SQL, as the GreptimeDB Grafana datasource's builder does. GrepDash writes the SQL, including the time filter and variables:
+
+```hcl
+panel "cpu" {
+  type = "timeseries"
+  builder {
+    table      = "host_stats"
+    time       = "greptime_timestamp"   # filtered to the dashboard's range
+    mode       = "trend"                # list, aggregate or trend (default: trend with aggregates, else list)
+    bucket     = "auto"                 # auto (the step), a duration (5m), or minute hour day week month quarter year
+    aggregates = ["avg(cpu)", "p99(latency_ms) as p99", { fn = "count" }]
+    group_by   = ["host"]
+    filters    = [{ column = "host", op = "=", value = "$host" }, { column = "dc", op = "in", value = ["us", "eu"] }]
+    order_by   = ["p99 desc"]
+    limit      = 0                      # none; a trend's LIMIT would cut across series
+    legend     = "{{host}}"
+  }
+}
+```
+
+- **Modes:** `list` shows rows as they are (`columns = [...]`, newest first). `aggregate` returns one row per group. `trend` returns one row per group and time bucket.
+- **Aggregates:** `avg`, `min`, `max`, `sum`, `count`, `count_distinct`, `stddev`, `p50`, `p90`, `p95` and `p99` (`approx_percentile_cont`).
+- **Filter operators:** `=` `!=` `<` `<=` `>` `>=` `in` `not in` `like` `not like` `contains` `matches` (`matches_term`) `is null` `is not null` `is empty` `is not empty`.
+- **Calendar buckets** truncate with `date_trunc`, as the [GreptimeDB Metabase driver](https://github.com/GreptimeTeam/greptimedb-metabase-driver) groups time. Weeks start on Monday.
+- **Add panel → Builder panel** inserts an example.
+
+### Variables
+
+Beside `values`, `query` (SQL) and `promql` (`label_values(…)`), a variable can list `databases = true` (system schemas left out), `tables = true`, `columns = "table"`, or a column's distinct values with `table = "host_stats"` and `column = "host"`.
+
+**Grafana import** turns a dashboard's JSON model into this HCL: panel types, grid sizes, rows (collapsed ones too), PromQL and SQL targets, legends, units, min/max, thresholds, custom / query / constant variables, time range and refresh. Dashboards made with the GreptimeDB Grafana datasource keep their builder queries as `builder` blocks and their guided variables (databases, tables, columns, column values). A builder query that ORs filters is imported as its raw SQL. The import lists what it couldn't carry over (Loki or Elasticsearch queries, plugin panels, annotations, links).
 
 ## Run
 
@@ -116,6 +148,50 @@ bun scripts/datagen.ts --backfill-minutes 60
 protocol), app logs linked to traces (SQL), and request traces across five services (OTLP protobuf, so
 they land in the real `opentelemetry_traces` schema).
 
+## MCP server
+
+`mcp/server.ts` serves GreptimeDB to MCP clients such as Claude Code, Claude Desktop and editors. It is modelled on [greptimedb-mcp-server](https://github.com/GreptimeTeam/greptimedb-mcp-server) and adds GrepDash dashboards and Data Tools drafts. It talks to the same HTTP API as the app and reuses `src/lib`. It needs only [Bun](https://bun.sh), with no other dependencies.
+
+```sh
+bun mcp/server.ts --help
+claude mcp add grepdash -- bun /path/to/grepdash/mcp/server.ts --url http://localhost:4000 --database public
+```
+
+For a client that reads JSON configuration:
+
+```json
+{
+  "mcpServers": {
+    "grepdash": {
+      "command": "bun",
+      "args": ["/path/to/grepdash/mcp/server.ts"],
+      "env": { "GREPTIMEDB_URL": "http://localhost:4000", "GREPTIMEDB_DATABASE": "public" }
+    }
+  }
+}
+```
+
+| Tools | |
+|------|--|
+| **Query** | `execute_sql` (CSV / JSON / Markdown, row limit), `execute_tql` (PromQL over a time range, `now-1h` style times), `query_range` (`ALIGN … BY … FILL`), `describe_table` (semantic types, DDL, latest rows), `explain_query` (SQL or TQL, optionally analyze), `health_check` |
+| **Pipelines** | `list_pipelines`, `dryrun_pipeline`, `create_pipeline`\*, `delete_pipeline`\* |
+| **Dashboards** | `validate_dashboard` (GrepDash HCL, problems by line), `import_grafana_dashboard` (Grafana JSON to HCL) |
+| **Task drafts** | `list_task_templates`, `create_draft`, `get_draft`, `list_drafts`, `update_draft` (set / insert / move / remove steps at a revision), `preview_draft` (writes nothing), `apply_draft`\* |
+
+Resources: `greptime://{table}/data` (100 rows, CSV), `greptime://{table}/schema`, `grepdash://tasks` (templates and module definitions) and `grepdash://drafts/{id}`.
+Prompts: `explore_database`, `investigate_logs`, `build_dashboard`, `import_logs` and `dashboard_format`.
+
+**Safety.** The server is read-only by default. Tools marked \* and writing SQL are refused until you start it with `--allow-write true`.
+- **The read-only gate:** a read-only server runs only SELECT, WITH, SHOW, DESC, EXPLAIN, TQL and VALUES. It checks every statement in a multi-statement query. It refuses INTO, INSERT, UPDATE, DELETE and MERGE anywhere in a statement, and also refuses GreptimeDB admin functions such as `flush_table(…)`. The gate reads each query four ways: with and without backslash escapes, and with and without nested comments. The query must pass every reading, so a quote or comment that GreptimeDB reads differently cannot hide a statement.
+- **Masking:** values in sensitive-looking columns (password, token, api_key, secret, card numbers and similar) show as `******`. Patterns of five or more letters match anywhere in a column name, so `x-api-key` and `userApiKey` are masked. Shorter patterns such as `pin` or `auth` must match a whole word, so `shipping` and `author` are not masked. Add patterns with `--mask-patterns`, or turn masking off with `--mask-enabled false`.
+- **Limits:** results are cut to the row limit and to `--max-result-bytes` (1 MiB by default). The output says what was cut.
+- **Audit log:** each tool call is logged to stderr. Turn this off with `--audit-enabled false`.
+- **HTTP transport:** `--transport http` serves stateless Streamable HTTP at `/mcp` on `127.0.0.1:8080`. Browser requests are refused unless their Origin is in `--allowed-origins`.
+
+**Drafts.** Drafts are files in `~/.grepdash/drafts` (set with `--drafts-dir`). They use the same JSON format and module rules as the **Start a task** page. Each save names the revision it was read at, and a save from an older revision is refused. A malformed timestamp in the sample is reported with its record and field. The GrepDash app does not open these files yet.
+
+Run the tests with `bun test mcp`. They use a stubbed GreptimeDB.
+
 ## Desktop releases
 
 [Desktop binaries](.github/workflows/binary-release.yml) builds a Windows x86-64 portable ZIP, a Linux x86-64 tarball, and a macOS Apple Silicon ZIP. Pull requests, pushes to `main`, and manual runs upload the packages as GitHub Actions artifacts. The macOS app is ad hoc signed and has no notarization.
@@ -147,6 +223,7 @@ src/shell/               sidebar, top bar, toasts
 src/pages/               one file per page (query/ has the editor and schema explorer, tasks/ the task templates)
 src/lib/workflow.ts      task drafts and module definitions: defaults, needed fields, validation, SQL / pipeline output
 scripts/datagen.ts       demo telemetry writer (bun)
+mcp/                     MCP server (bun): server.ts, tools.ts, guard.ts (read-only gate, masking), tests in *.spec.ts
 App.test.tsx             UI tests against a stubbed GreptimeDB
 src/lib/lib.test.ts      unit tests
 ```
@@ -156,4 +233,5 @@ src/lib/lib.test.ts      unit tests
 - Drag-and-drop panel layout (the grid flows panels in order)
 - PromQL autocomplete, SQL autocomplete from the schema
 - Log pipeline editor with live preview as you type
-- Branching workflows (task steps are an ordered sequence) and the proposed GrepDash MCP server for drafts
+- Branching workflows (task steps are an ordered sequence)
+- Opening MCP drafts in the app (the server keeps them as files the app does not read yet)

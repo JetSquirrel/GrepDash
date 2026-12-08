@@ -46,16 +46,21 @@ export function guessMapping(cols: ColumnInfo[]): LogMapping | null {
 const LEVELS: Record<string, LogLevel> = {
   trace: "trace",
   debug: "debug",
+  dbug: "debug",
   info: "info",
   information: "info",
+  informational: "info",
   notice: "info",
   warn: "warn",
   warning: "warn",
   error: "error",
   err: "error",
+  eror: "error",
   fatal: "fatal",
   critical: "fatal",
   crit: "fatal",
+  alert: "fatal",
+  emerg: "fatal",
   panic: "fatal",
 };
 

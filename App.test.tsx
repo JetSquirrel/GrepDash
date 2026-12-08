@@ -670,6 +670,19 @@ test("adds a panel in the HCL editor and saves the dashboard", async () => {
   expect(saved[1].hcl).toContain('panel "stat_1" {');
 });
 
+test("adds a builder panel, which queries without hand-written SQL", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.press("id:nav-dashboards");
+  await app.press("id:dash-new");
+  await app.waitFor("text:No problems");
+  await app.press("id:add-panel");
+  await app.press("id:menu-builder");
+  await app.waitFor("id:panel-builder_1");
+  await app.waitFor("text:No problems");
+  await app.waitUntil(() => seen.sql.some((q) => q.startsWith(`SELECT date_bin(`) && q.includes(`avg("cpu") AS "avg_cpu"`) && q.includes(`FROM "host_stats"`)));
+});
+
 test("imports a Grafana dashboard and says what it left out", async () => {
   const app = await open("./App.tsx", { network: greptime(), ...size });
   await app.press("id:nav-dashboards");
