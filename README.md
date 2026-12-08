@@ -94,6 +94,50 @@ bun scripts/datagen.ts --backfill-minutes 60
 protocol), app logs linked to traces (SQL), and request traces across five services (OTLP protobuf, so
 they land in the real `opentelemetry_traces` schema).
 
+## MCP server
+
+`mcp/server.ts` serves GreptimeDB to MCP clients such as Claude Code, Claude Desktop and editors. It is modelled on [greptimedb-mcp-server](https://github.com/GreptimeTeam/greptimedb-mcp-server) and adds GrepDash dashboards and Data Tools drafts. It talks to the same HTTP API as the app and reuses `src/lib`. It needs only [Bun](https://bun.sh), with no other dependencies.
+
+```sh
+bun mcp/server.ts --help
+claude mcp add grepdash -- bun /path/to/grepdash/mcp/server.ts --url http://localhost:4000 --database public
+```
+
+For a client that reads JSON configuration:
+
+```json
+{
+  "mcpServers": {
+    "grepdash": {
+      "command": "bun",
+      "args": ["/path/to/grepdash/mcp/server.ts"],
+      "env": { "GREPTIMEDB_URL": "http://localhost:4000", "GREPTIMEDB_DATABASE": "public" }
+    }
+  }
+}
+```
+
+| Tools | |
+|------|--|
+| **Query** | `execute_sql` (CSV / JSON / Markdown, row limit), `execute_tql` (PromQL over a time range, `now-1h` style times), `query_range` (`ALIGN … BY … FILL`), `describe_table` (semantic types, DDL, latest rows), `explain_query` (SQL or TQL, optionally analyze), `health_check` |
+| **Pipelines** | `list_pipelines`, `dryrun_pipeline`, `create_pipeline`\*, `delete_pipeline`\* |
+| **Dashboards** | `validate_dashboard` (GrepDash HCL, problems by line), `import_grafana_dashboard` (Grafana JSON to HCL) |
+| **Task drafts** | `list_task_templates`, `create_draft`, `get_draft`, `list_drafts`, `update_draft` (set / insert / move / remove steps at a revision), `preview_draft` (writes nothing), `apply_draft`\* |
+
+Resources: `greptime://{table}/data` (100 rows, CSV), `greptime://{table}/schema`, `grepdash://tasks` (templates and module definitions) and `grepdash://drafts/{id}`.
+Prompts: `explore_database`, `investigate_logs`, `build_dashboard`, `import_logs` and `dashboard_format`.
+
+**Safety.** The server is read-only by default. Tools marked \* and writing SQL are refused until you start it with `--allow-write true`.
+- **The read-only gate:** a read-only server runs only SELECT, WITH, SHOW, DESC, EXPLAIN, TQL and VALUES. It checks every statement in a multi-statement query. It refuses INTO, INSERT, UPDATE, DELETE and MERGE anywhere in a statement, and also refuses GreptimeDB admin functions such as `flush_table(…)`. The gate reads each query four ways: with and without backslash escapes, and with and without nested comments. The query must pass every reading, so a quote or comment that GreptimeDB reads differently cannot hide a statement.
+- **Masking:** values in sensitive-looking columns (password, token, api_key, secret, card numbers and similar) show as `******`. Patterns of five or more letters match anywhere in a column name, so `x-api-key` and `userApiKey` are masked. Shorter patterns such as `pin` or `auth` must match a whole word, so `shipping` and `author` are not masked. Add patterns with `--mask-patterns`, or turn masking off with `--mask-enabled false`.
+- **Limits:** results are cut to the row limit and to `--max-result-bytes` (1 MiB by default). The output says what was cut.
+- **Audit log:** each tool call is logged to stderr. Turn this off with `--audit-enabled false`.
+- **HTTP transport:** `--transport http` serves stateless Streamable HTTP at `/mcp` on `127.0.0.1:8080`. Browser requests are refused unless their Origin is in `--allowed-origins`.
+
+**Drafts.** Drafts are files in `~/.grepdash/drafts` (set with `--drafts-dir`). They use the same JSON format and module rules as the **Start a task** page. Each save names the revision it was read at, and a save from an older revision is refused. A malformed timestamp in the sample is reported with its record and field. The GrepDash app does not open these files yet.
+
+Run the tests with `bun test mcp`. They use a stubbed GreptimeDB.
+
 ## Desktop releases
 
 [Desktop binaries](.github/workflows/binary-release.yml) builds a Windows x86-64 portable ZIP, a Linux x86-64 tarball, and a macOS Apple Silicon ZIP. Pull requests, pushes to `main`, and manual runs upload the packages as GitHub Actions artifacts. The macOS app is ad hoc signed and has no notarization.
@@ -125,6 +169,7 @@ src/shell/               sidebar, top bar, toasts
 src/pages/               one file per page (query/ has the editor and schema explorer, tasks/ the task templates)
 src/lib/workflow.ts      task drafts and module definitions: defaults, needed fields, validation, SQL / pipeline output
 scripts/datagen.ts       demo telemetry writer (bun)
+mcp/                     MCP server (bun): server.ts, tools.ts, guard.ts (read-only gate, masking), tests in *.spec.ts
 App.test.tsx             UI tests against a stubbed GreptimeDB
 src/lib/lib.test.ts      unit tests
 ```
@@ -134,4 +179,5 @@ src/lib/lib.test.ts      unit tests
 - Drag-and-drop panel layout (the grid flows panels in order)
 - PromQL autocomplete, SQL autocomplete from the schema
 - Log pipeline editor with live preview as you type
-- Branching workflows (task steps are an ordered sequence) and the proposed GrepDash MCP server for drafts
+- Branching workflows (task steps are an ordered sequence)
+- Opening MCP drafts in the app (the server keeps them as files the app does not read yet)
