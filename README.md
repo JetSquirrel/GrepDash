@@ -16,10 +16,7 @@ does for day-to-day work, over the same HTTP API.
 | **Logs** | Any table read as logs (time, level, message, service, trace columns found by name), message search, SQL `WHERE`, live tail, level toggles and volume histogram, line details, jump to the trace |
 | **Traces** | Search `opentelemetry_traces` by service, operation, duration, status and span attributes; waterfall with critical path, span attributes and events; service map; jump to the trace's logs |
 | **Start a task** | Task templates built from reusable steps. **Import JSON logs**: paste or open records, map fields, parse the timestamp, choose the target table. Mapped rows appear as you edit. Failing values name their record and field and can be corrected in place. **Preview** runs GreptimeDB's pipeline dry run and writes nothing; **Write these records** saves the generated pipeline, writes one batch, then offers to open the table. **Aggregate over time**: source table, time column, window, grouping, aggregate and result table. Preview a bounded query; **Create continuous aggregation** is the only action that creates a Flow. **Browse a table**: columns, filters and a row limit, then **Continue in SQL**. Every task shows its steps as a connected sequence. Selecting a step shows its settings and its sample input and output. **Insert** adds a compatible module between steps. Drag a step's handle, or use its up and down buttons or Alt+↑/↓, to reorder it. Optional steps can be removed. A move that would put a step before a field it needs is refused, names that field and keeps the previous order |
-| **Tables** | Browse tables, inspect columns and DDL, or switch to SQL to run a selection, explain a query, or revisit history. Queries from Logs, Traces, Ingest, and Flows open here. Results include sortable rows, time-series charts, and CSV / TSV / JSON / Markdown export |
-| **Ingest** | InfluxDB line protocol (any precision), logs through a pipeline (NDJSON / JSON / text), from a file or pasted |
-| **Pipelines** | List, YAML editor, save a new version, delete, dry-run on sample data |
-| **Flows** | List, definition, sink, flush, drop, new-flow template |
+| **Data** | One page, a tab each. **Tables**: browse tables, inspect columns and DDL. **SQL**: run a selection, explain a query, or revisit history; queries from Logs, Traces, Write and Flows open here, and results include sortable rows, time-series charts, and CSV / TSV / JSON / Markdown export. **Write**: InfluxDB line protocol (any precision), logs through a pipeline (NDJSON / JSON / text), from a file or pasted. **Pipelines**: list, YAML editor, save a new version, delete, dry-run on sample data. **Flows**: list, definition, sink, flush, drop, new-flow template. A task's result buttons open the matching tab |
 | **Settings** | Several connections (URL, database, Basic auth, timezone; password kept only when asked), theme, preview size |
 
 Also: light / dark / system theme, collapsible sidebar, database and connection switchers in the top bar,
@@ -74,7 +71,7 @@ dashboard "service-overview" {
 
 ## Run
 
-Needs [NSH](https://nsh.dev/docs/getting-started) 0.8.1+ and Rust to build nsh-o11y 0.2.
+Needs [NSH](https://nsh.dev/docs/getting-started) 0.8.1+ and Rust to build nsh-o11y 0.2.1.
 For Web builds, run `rustup target add wasm32-unknown-unknown` and put a WebAssembly-capable `clang` and `llvm-ar` on `PATH`. See the [NSH Web build requirements](https://nsh.dev/docs/web/).
 
 ```sh
@@ -82,6 +79,7 @@ nsh run .                        # desktop, hot reload
 nsh run . --target web           # browser
 nsh check .                      # type check
 nsh test .                       # headless tests, GreptimeDB stubbed
+nsh test Navigation.test.tsx --target macos   # sidebar regression tests on the real AppKit host
 nsh package . --target windows   # or macos / linux / web
 ```
 

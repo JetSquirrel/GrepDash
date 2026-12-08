@@ -3,7 +3,7 @@ import { Editor, ResizablePanel, ResizablePanelGroup, type EditorRef } from "nsh
 import { TimeSeriesChart } from "nsh-o11y";
 import { errorMessage, quoteIdent, sql, type Records, type SqlOutput, type SqlResult } from "../../lib/greptime";
 import { chartFromRecords, formatAgo, formatDuration } from "../../lib/results";
-import { prefs, tablesView, takeIntent } from "../../state/app";
+import { dataView, prefs, takeIntent } from "../../state/app";
 import { connection } from "../../state/connection";
 import { activeTab, activeTabId, addHistory, clearHistory, closeTab, history, newTab, selectTab, setTabSql, tabs } from "../../state/queries";
 import { Icon } from "../../ui/icons";
@@ -73,7 +73,7 @@ export function QueryWorkspace() {
   cleanup(() => controller?.abort());
 
   effect(() => {
-    if (tablesView() !== "sql") return;
+    if (dataView() !== "sql") return;
     // The editor binds Mod+Enter to insert a line below the cursor.
     cleanup(keymap.bind({
       "mod+enter": () => void run(),
@@ -83,7 +83,7 @@ export function QueryWorkspace() {
   });
 
   host.on("sql.shortcut", (mode) => {
-    if (tablesView() === "sql" && (mode === "run" || mode === "explain")) void run(mode);
+    if (dataView() === "sql" && (mode === "run" || mode === "explain")) void run(mode);
   });
 
   // A table opened from elsewhere (Tables page): a new tab with its SQL.
@@ -131,7 +131,7 @@ export function QueryWorkspace() {
               class={`flex-row items-center rounded-t-md border-x border-t px-2.5 ${activeTabId() === t().id ? "border-border bg-background" : "border-transparent hover:bg-accent"}`}
               style={{ gap: 6, height: 30, marginTop: 6, maxWidth: 200 }}
             >
-              <Text class={`text-xs ${activeTabId() === t().id ? "font-medium text-foreground" : "text-muted-foreground"}`} style={{ numberOfLines: 1, flexShrink: 1 }}>
+              <Text class={`text-xs ${activeTabId() === t().id ? "font-medium text-foreground" : "text-muted-foreground"}`} style={{ numberOfLines: 1, flexShrink: 1, pointerEvents: "none" }}>
                 {t().title}
               </Text>
               <View role="button" accessibilityLabel={`Close ${t().title}`} onPress={() => closeTab(t().id)} class="rounded hover:bg-secondary" style={{ padding: 1 }}>

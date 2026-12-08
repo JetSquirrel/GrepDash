@@ -2,36 +2,19 @@ import { Clipboard, computed, effect, List, Scroll, signal, Text, untracked, Vie
 import { DataTable } from "nsh/base";
 import { describe, errorMessage, quoteIdent, showCreate, sql, tables, type ColumnInfo, type Records, type TableInfo } from "../lib/greptime";
 import { formatNumber } from "../lib/results";
-import { openInQuery, openLogs, prefs, tablesView, takeIntent, toast } from "../state/app";
+import { openInQuery, openLogs, prefs, takeIntent, toast } from "../state/app";
 import { connection, dbVersion } from "../state/connection";
 import { Icon } from "../ui/icons";
 import { Badge, Button, Card, EmptyState, ErrorBox, Loading, TabBar, TextField } from "../ui/kit";
 import { ExportMenu, ResultTable } from "../ui/ResultTable";
 import { compactWorkspace, WorkspaceSplit } from "../ui/layout";
-import { QueryWorkspace } from "./query/QueryWorkspace";
 
 type Tab = "columns" | "data" | "ddl";
 
 const selected = signal<string | null>(null);
 
-export function TablesPage() {
-  const sqlOpened = signal(tablesView() === "sql");
-  effect(() => { if (tablesView() === "sql") sqlOpened.set(true); });
-  return (
-    <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-      <View style={{ paddingHorizontal: 12 }}>
-        <TabBar value={tablesView()} onChange={tablesView.set} testID="tables-view" tabs={[
-          { value: "browse", label: "Browse tables", icon: "table" },
-          { value: "sql", label: "SQL", icon: "query" },
-        ]} />
-      </View>
-      {tablesView() === "browse" ? <TableBrowser /> : null}
-      {sqlOpened() ? <View style={{ flex: 1, minHeight: 0, display: tablesView() === "sql" ? "flex" : "none" }}><QueryWorkspace /></View> : null}
-    </View>
-  );
-}
-
-function TableBrowser() {
+/** Lists the database's tables and shows one's columns, rows and DDL. */
+export function TableBrowser() {
   const list = signal<TableInfo[]>([]);
   const loading = signal(true);
   const filter = signal("");

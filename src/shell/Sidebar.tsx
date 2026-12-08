@@ -1,5 +1,5 @@
 import { Text, View, windowSize } from "nsh";
-import { page, prefs, setPrefs, tablesView, type Page } from "../state/app";
+import { page, prefs, setPrefs, type Page } from "../state/app";
 import { Icon, Logo, type IconName } from "../ui/icons";
 import { WithHint } from "../ui/kit";
 import { PopMenu } from "../ui/PopMenu";
@@ -24,10 +24,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     title: "Data tools",
     items: [
       { id: "tasks", label: "Start a task", icon: "play" },
-      { id: "tables", label: "Tables", icon: "database" },
-      { id: "ingest", label: "Ingest", icon: "ingest" },
-      { id: "pipelines", label: "Pipelines", icon: "pipeline" },
-      { id: "flows", label: "Flows", icon: "flow" },
+      { id: "data", label: "Data", icon: "database" },
     ],
   },
 ];
@@ -38,15 +35,11 @@ export const PAGE_TITLES: Record<Page, string> = {
   logs: "Logs",
   traces: "Traces",
   tasks: "Start a task",
-  tables: "Tables",
-  ingest: "Ingest",
-  pipelines: "Pipelines",
-  flows: "Flows",
+  data: "Data",
   settings: "Settings",
 };
 
 function navigate(id: Page) {
-  if (id === "tables" && page() !== id) tablesView.set("browse");
   page.set(id);
 }
 
@@ -60,7 +53,7 @@ function Item(props: { item: NavItem; collapsed: boolean }) {
       accessibilityState={{ selected: active() }}
       onPress={() => navigate(props.item.id)}
       class={`flex-row items-center rounded-md ${active() ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60"}`}
-      style={{ gap: 10, height: 34, paddingHorizontal: props.collapsed ? 0 : 10, justifyContent: props.collapsed ? "center" : "flex-start" }}
+      style={{ gap: 10, height: 34, paddingHorizontal: props.collapsed ? 0 : 10, justifyContent: props.collapsed ? "center" : "flex-start", pointerEvents: "box-only" }}
     >
       <Icon name={props.item.icon} size={17} color={active() ? "sidebar-primary" : "sidebar-foreground"} />
       {props.collapsed ? null : (
@@ -129,7 +122,7 @@ export function MobileNav() {
     <View class="flex-row border-t border-border bg-sidebar" style={{ padding: 4, gap: 2 }} testID="mobile-nav">
       <Each of={SECTIONS[0].items}>
         {(item) => (
-          <View role="tab" testID={`nav-${item().id}`} accessibilityLabel={item().label} accessibilityState={{ selected: page() === item().id }} style={{ flex: 1, minWidth: 0 }} onPress={() => navigate(item().id)}>
+          <View role="tab" testID={`nav-${item().id}`} accessibilityLabel={item().label} accessibilityState={{ selected: page() === item().id }} style={{ flex: 1, minWidth: 0, pointerEvents: "box-only" }} onPress={() => navigate(item().id)}>
             {mobileItem(item().label, item().icon, page() === item().id)}
           </View>
         )}

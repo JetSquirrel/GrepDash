@@ -336,7 +336,7 @@ export function Segmented<T extends string>(props: { value: T; options: { value:
             accessibilityState={{ selected: props.value === o().value }}
             onPress={() => props.onChange(o().value)}
             class={`flex-row items-center rounded px-2.5 ${props.value === o().value ? "bg-background shadow-sm" : "hover:bg-accent"}`}
-            style={{ gap: 5, height: props.size === "sm" ? 22 : 26 }}
+            style={{ gap: 5, height: props.size === "sm" ? 22 : 26, pointerEvents: "box-only" }}
           >
             {o().icon ? <Icon name={o().icon!} size={14} color={props.value === o().value ? "foreground" : "muted-foreground"} /> : null}
             <Text class={`text-xs ${props.value === o().value ? "font-medium text-foreground" : "text-muted-foreground"}`}>{o().label}</Text>
@@ -361,7 +361,7 @@ export function TabBar<T extends string>(props: { value: T; tabs: { value: T; la
             accessibilityState={{ selected: props.value === t().value }}
             onPress={() => props.onChange(t().value)}
             class={`flex-row items-center border-b-2 px-2 ${props.value === t().value ? "border-primary" : "border-transparent hover:border-border"}`}
-            style={{ gap: 6, height: 36 }}
+            style={{ gap: 6, height: 36, pointerEvents: "box-only" }}
           >
             {t().icon ? <Icon name={t().icon!} size={14} color={props.value === t().value ? "foreground" : "muted-foreground"} /> : null}
             <Text class={`text-sm ${props.value === t().value ? "font-medium text-foreground" : "text-muted-foreground"}`}>{t().label}</Text>

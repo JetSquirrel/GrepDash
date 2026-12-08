@@ -170,8 +170,8 @@ const CONNECTED = "label:GreptimeDB 1.3.1: GreptimeDB 1.3.1 at http://localhost:
 const tabs = (sql: string) => ({ "grepdash.tabs": JSON.stringify({ tabs: [{ id: "a", title: "q", sql }], active: "a" }) });
 
 async function goToSql(app: Awaited<ReturnType<typeof open>>) {
-  await app.press("id:nav-tables");
-  await app.press("id:tables-view-sql");
+  await app.press("id:nav-data");
+  await app.press("id:data-view-sql");
   await app.waitFor("id:sql-editor");
 }
 
@@ -180,6 +180,14 @@ test("connects and shows the server version", async () => {
   await app.waitFor(CONNECTED);
   await app.waitFor("id:page-dashboards");
   expect(app.shows("id:nav-query")).toBe(false);
+});
+
+test("data tools are a task and one Data page with a tab each", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  for (const gone of ["tables", "ingest", "pipelines", "flows"]) expect(app.shows(`id:nav-${gone}`)).toBe(false);
+  await app.press("id:nav-data");
+  await app.waitFor("id:page-data");
+  for (const tab of ["browse", "sql", "write", "pipelines", "flows"]) expect(app.shows(`id:data-view-${tab}`)).toBe(true);
 });
 
 test("runs SQL from the shortcut, shows rows, then a chart", async () => {
@@ -249,25 +257,26 @@ test("finds traces and opens the slowest failure", async () => {
 
 test("browses a table's columns and DDL, then queries it", async () => {
   const app = await open("./App.tsx", { network: greptime(), ...size });
-  await app.press("id:nav-tables");
+  await app.press("id:nav-data");
   await app.press("label:cpu");
   await app.waitFor("id:columns");
   expect(app.texts()).toContain("public.cpu");
   await app.press("id:table-tab-ddl");
   await app.waitFor("id:ddl");
   await app.press("id:query-table");
-  await app.waitFor("id:page-tables");
+  await app.waitFor("id:page-data");
   await app.waitFor("id:results");
   expect(app.texts()).toContain("3 rows");
-  await app.press("id:tables-view-browse");
-  await app.press("id:tables-view-sql");
+  await app.press("id:data-view-browse");
+  await app.press("id:data-view-sql");
   await app.waitFor("id:results");
 });
 
 test("writes line protocol", async () => {
   const seen: Seen = { sql: [], requests: [] };
   const app = await open("./App.tsx", { network: greptime(seen), ...size });
-  await app.press("id:nav-ingest");
+  await app.press("id:nav-data");
+  await app.press("id:data-view-write");
   await app.press("id:influx-sample");
   await app.press("id:influx-write");
   await app.waitFor("id:ingest-done");
@@ -279,7 +288,8 @@ test("writes line protocol", async () => {
 test("opens a pipeline and dry-runs it", async () => {
   const seen: Seen = { sql: [], requests: [] };
   const app = await open("./App.tsx", { network: greptime(seen), ...size });
-  await app.press("id:nav-pipelines");
+  await app.press("id:nav-data");
+  await app.press("id:data-view-pipelines");
   await app.press("label:nginx");
   await app.waitFor("id:pipeline-yaml");
   await app.press("id:pipeline-dryrun");
@@ -291,7 +301,8 @@ test("opens a pipeline and dry-runs it", async () => {
 test("opens pipelines before the first custom pipeline exists", async () => {
   const seen: Seen = { sql: [], requests: [] };
   const app = await open("./App.tsx", { network: greptime(seen, {}, false), ...size });
-  await app.press("id:nav-pipelines");
+  await app.press("id:nav-data");
+  await app.press("id:data-view-pipelines");
   await app.waitFor("text:No pipelines yet");
   expect(seen.sql.some((q) => q.includes("table_name = 'pipelines'"))).toBe(true);
   expect(seen.sql.some((q) => q.includes("FROM greptime_private.pipelines"))).toBe(false);
@@ -515,7 +526,8 @@ test("edits the import's steps: removes and inserts timestamp parsing, drags and
 
 test("a pipeline's ingest shortcut carries the pipeline over", async () => {
   const app = await open("./App.tsx", { network: greptime(), ...size });
-  await app.press("id:nav-pipelines");
+  await app.press("id:nav-data");
+  await app.press("id:data-view-pipelines");
   await app.press("label:nginx");
   await app.waitFor("id:pipeline-yaml");
   await app.press("id:pipeline-ingest");
@@ -525,7 +537,8 @@ test("a pipeline's ingest shortcut carries the pipeline over", async () => {
 
 test("lists flows", async () => {
   const app = await open("./App.tsx", { network: greptime(), ...size });
-  await app.press("id:nav-flows");
+  await app.press("id:nav-data");
+  await app.press("id:data-view-flows");
   await app.waitFor("id:flow-detail");
   expect(app.texts()).toContain("5 minute averages");
 });
