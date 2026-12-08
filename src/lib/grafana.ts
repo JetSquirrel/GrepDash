@@ -302,6 +302,7 @@ export function importGrafana(json: string): GrafanaImport {
       queries,
       content: type === "text" ? String(p.options?.content ?? p.content ?? "") : undefined,
       line: 0,
+      endLine: 0,
     };
   };
 

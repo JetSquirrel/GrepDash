@@ -72,12 +72,17 @@ export interface Panel {
   /** Logs panels: the log volume by level above the lines. */
   histogram?: boolean;
   line: number;
+  /** The line of the block's closing }. */
+  endLine: number;
 }
 
 export interface Row {
   title: string;
   collapsed: boolean;
   panels: Panel[];
+  /** The row block's first and last lines; absent for the panels outside any row. */
+  line?: number;
+  endLine?: number;
 }
 
 export interface Variable {
@@ -284,6 +289,7 @@ function readPanel(b: HclBlock, all: ParseResult): Panel {
     content: r.str("content"),
     histogram: r.bool("histogram") || undefined,
     line: b.line,
+    endLine: b.endLine,
   };
 }
 
@@ -321,7 +327,7 @@ export function parseDashboard(src: string): ParseResult {
     if (b.type === "panel") addPanel(readPanel(b, out), loose);
     else if (b.type === "row") {
       const rr = new Reader(b.body, `row "${b.labels[0] ?? ""}"`, ["collapsed"]);
-      const row: Row = { title: b.labels[0] ?? "", collapsed: rr.bool("collapsed"), panels: [] };
+      const row: Row = { title: b.labels[0] ?? "", collapsed: rr.bool("collapsed"), panels: [], line: b.line, endLine: b.endLine };
       for (const pb of b.body.blocks) {
         if (pb.type === "panel") addPanel(readPanel(pb, out), row.panels);
         else rr.warnings.push({ message: `row "${row.title}": unknown block ${pb.type}`, line: pb.line });

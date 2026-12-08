@@ -67,7 +67,8 @@ test("the example dashboard parses with no errors and survives a round trip", ()
   expect(d.variables[0]).toEqual({ name: "host", label: undefined, values: undefined, query: "SELECT DISTINCT host FROM host_stats ORDER BY host", promql: undefined, all: true, multi: true, default: undefined });
   const again = parseDashboard(dashboardToHcl(d));
   expect(again.errors).toEqual([]);
-  const strip = (x: typeof d) => JSON.parse(JSON.stringify({ ...x, rows: x.rows.map((row) => ({ ...row, panels: row.panels.map((p) => ({ ...p, line: 0 })) })) }));
+  const strip = (x: typeof d) =>
+    JSON.parse(JSON.stringify({ ...x, rows: x.rows.map((row) => ({ ...row, line: 0, endLine: 0, panels: row.panels.map((p) => ({ ...p, line: 0, endLine: 0 })) })) }));
   expect(strip(again.dashboard!)).toEqual(strip(d));
 });
 

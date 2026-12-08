@@ -1,4 +1,7 @@
 import { expect, open, test, type StubRequest } from "nsh/test";
+import { EXAMPLE_DASHBOARD } from "./src/lib/dashboard";
+
+const EXAMPLE_IDS = [...EXAMPLE_DASHBOARD.matchAll(/panel "([^"]+)"/g)].map((m) => m[1]);
 
 const DB = "http://localhost:4000";
 const now = Date.now();
@@ -749,11 +752,11 @@ test("moves a legacy dashboard into a nested folder", async () => {
   expect(JSON.parse(app.storage()["grepdash.dashboard-folders"])).toEqual(["Ops", "Ops/Hosts"]);
 });
 
-test("adds a panel in the HCL editor and saves the dashboard", async () => {
+test("adds a panel in the dashboard editor and saves the dashboard", async () => {
   const app = await open("./App.tsx", { network: greptime(), ...size });
   await app.press("id:nav-dashboards");
   await app.press("id:dash-new");
-  await app.waitFor("id:dash-hcl");
+  await app.waitFor("id:frame-requests");
   await app.waitFor("text:No problems");
   await app.press("id:add-panel");
   await app.press("id:menu-stat");
@@ -776,6 +779,68 @@ test("adds a builder panel, which queries without hand-written SQL", async () =>
   await app.waitFor("id:panel-builder_1");
   await app.waitFor("text:No problems");
   await app.waitUntil(() => seen.sql.some((q) => q.startsWith(`SELECT date_bin(`) && q.includes(`avg("cpu") AS "avg_cpu"`) && q.includes(`FROM "host_stats"`)));
+});
+
+/** The panel ids of the dashboard being edited, by row, as its HCL says once saved. */
+async function savedLayout(app: Awaited<ReturnType<typeof open>>) {
+  await app.press("id:dash-save");
+  await app.waitFor("id:dashboard-title");
+  const hcl: string = JSON.parse(app.storage()["grepdash.dashboards"])[0].hcl;
+  return { hcl, ids: [...hcl.matchAll(/panel "([^"]+)"/g)].map((m) => m[1]) };
+}
+
+async function editExample(app: Awaited<ReturnType<typeof open>>) {
+  await app.press("id:nav-dashboards");
+  await app.press("id:dash-example");
+  await app.press("id:dash-edit");
+  await app.waitFor("id:frame-rps");
+}
+
+test("the dashboard editor shows the dashboard or its code, not both", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await editExample(app);
+  expect(app.shows("id:dash-hcl")).toBe(false);
+  expect(app.shows("id:drag-rps")).toBe(true);
+  await app.press("label:Code");
+  await app.waitFor("id:dash-hcl");
+  expect(app.shows("id:frame-rps")).toBe(false);
+  await app.press("label:Graph");
+  await app.waitFor("id:frame-rps");
+});
+
+test("dragging a panel moves its block in the HCL, keeping its data", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await editExample(app);
+  await app.waitFor("id:stat-rps");
+  const before = seen.requests.length;
+  // From the first stat to the right of the third: rps goes after p99.
+  await app.drag("id:drag-rps", { x: 900, y: 0 });
+  await app.waitUntil(() => app.texts().includes("Moved Requests / s"));
+  // The panels moved and resized keep their data: nothing loads again.
+  await app.wait(300);
+  expect(seen.requests.slice(before).map((r) => r.url).filter((u) => !u.includes("/health"))).toEqual([]);
+  const { hcl, ids } = await savedLayout(app);
+  expect(ids.indexOf("rps")).toBeGreaterThan(ids.indexOf("p99"));
+  expect(ids.slice().sort()).toEqual([...EXAMPLE_IDS].sort());
+  // The comments of the example are still there.
+  expect(hcl).toContain("# A dashboard is HCL");
+});
+
+test("resizing, removing and undoing in the dashboard editor", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await editExample(app);
+  await app.drag("id:resize-rps", { x: 200, y: 90 });
+  await app.waitUntil(() => app.texts().some((t) => /^Requests \/ s: \d+ of 24 columns wide, \d+ high$/.test(t)));
+  await app.press("id:remove-error_rate");
+  await app.waitUntil(() => !app.shows("id:frame-error_rate"));
+  await app.press("id:dash-undo");
+  await app.waitFor("id:frame-error_rate");
+  const { hcl } = await savedLayout(app);
+  const rps = /panel "rps" \{[^}]*\}/.exec(hcl)![0];
+  expect(Number(/width\s*=\s*(\d+)/.exec(rps)![1])).toBeGreaterThan(6);
+  expect(Number(/height\s*=\s*(\d+)/.exec(rps)![1])).toBeGreaterThan(4);
+  expect(hcl).toContain('panel "error_rate" {');
 });
 
 test("imports a Grafana dashboard and says what it left out", async () => {

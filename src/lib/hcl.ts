@@ -10,6 +10,8 @@ export interface HclBlock {
   labels: string[];
   body: HclBody;
   line: number;
+  /** The line of its closing }. */
+  endLine: number;
 }
 
 export interface HclBody {
@@ -226,6 +228,8 @@ export function parseHcl(src: string): HclBody {
     return err(`expected a value, found ${describe(t)}`, t);
   };
 
+  /** The line of the } that closed the latest block. */
+  let closedAt = 0;
   const body = (closing: boolean): HclBody => {
     const out: HclBody = { attrs: {}, blocks: [] };
     while (true) {
@@ -237,7 +241,7 @@ export function parseHcl(src: string): HclBody {
       }
       if (isPunct("}")) {
         if (!closing) err("unexpected }");
-        p++;
+        closedAt = next().line;
         return out;
       }
       if (t.t !== "ident") err(`expected an attribute or a block, found ${describe(t)}`);
@@ -255,7 +259,8 @@ export function parseHcl(src: string): HclBody {
       while (peek().t === "string" || peek().t === "ident") labels.push(String((next() as { v: unknown }).v));
       if (!isPunct("{")) err(`expected = or { after ${name}, found ${describe(peek())}`);
       p++;
-      out.blocks.push({ type: name, labels, body: body(true), line: t.line });
+      const inner = body(true);
+      out.blocks.push({ type: name, labels, body: inner, line: t.line, endLine: closedAt });
     }
   };
 
