@@ -120,9 +120,18 @@ jobs:
           overwrite: true
 
   mcp:
-    name: Test MCP server
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # The MCP server as one standalone program per platform (Bun's --compile), built on each OS so it
+    # can be started there before it ships. GrepDash's Settings downloads the one for its version.
+    name: MCP server ${{ matrix.target }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: windows, arch: x86_64, runner: windows-2025, exe: grepdash-mcp.exe }
+          - { target: linux, arch: x86_64, runner: ubuntu-24.04, exe: grepdash-mcp }
+          - { target: macos, arch: arm64, runner: macos-15, exe: grepdash-mcp }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -133,7 +142,42 @@ jobs:
           bun-version: 1.4.4
 
       - name: Test
-        run: bun test mcp
+        if: matrix.target == 'linux'
+        # ./mcp is the folder; a bare `mcp` would also match src/lib/mcpsetup.test.ts, an NSH test.
+        run: bun test ./mcp
+
+      - name: Build standalone program
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+          EXE: ${{ matrix.exe }}
+        run: |
+          version=$(node -p "require('./nsh.json').version")
+          mkdir -p .nsh/ci/mcp dist
+          bun build --compile --minify mcp/server.ts --outfile ".nsh/ci/mcp/$EXE"
+          # An arm64 Mac runs only signed code; an ad-hoc signature is enough for a downloaded CLI.
+          if [[ "$TARGET" == macos ]]; then codesign --force --sign - ".nsh/ci/mcp/$EXE"; fi
+
+          # It starts here and answers an MCP client before it ships; it exits when its input ends.
+          ".nsh/ci/mcp/$EXE" --help | grep -q "GrepDash MCP server"
+          init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
+          echo "$init" | ".nsh/ci/mcp/$EXE" --audit-enabled false | tee .nsh/ci/mcp/answer.json | grep -q '"serverInfo":{"name":"grepdash"'
+
+          # The program at the archive's top, executable: the app unpacks it with tar as it is.
+          chmod 755 ".nsh/ci/mcp/$EXE"
+          tar -czf "dist/grepdash-mcp-$version-$TARGET-$ARCH.tar.gz" -C .nsh/ci/mcp "$EXE"
+          ls -l dist
+
+      - name: Upload program
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Named GrepDash-* so the release job downloads it with the app packages.
+          name: GrepDash-mcp-${{ matrix.target }}-${{ matrix.arch }}
+          path: dist/grepdash-mcp-*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
 
   release:
     name: Publish GitHub Release
@@ -199,6 +243,9 @@ jobs:
             "GrepDash-$VERSION-windows-x86_64.zip"
             "GrepDash-$VERSION-linux-x86_64.tar.gz"
             "GrepDash-$VERSION-macos-arm64.zip"
+            "grepdash-mcp-$VERSION-windows-x86_64.tar.gz"
+            "grepdash-mcp-$VERSION-linux-x86_64.tar.gz"
+            "grepdash-mcp-$VERSION-macos-arm64.tar.gz"
           )
           sha256sum "${assets[@]}" > SHA256SUMS
 

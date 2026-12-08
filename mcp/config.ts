@@ -23,7 +23,8 @@ export interface Config {
 
 export const USAGE = `GrepDash MCP server for GreptimeDB
 
-  bun mcp/server.ts [options]
+  grepdash-mcp [options]          the program each GrepDash release ships
+  bun mcp/server.ts [options]     from source
 
 Options (environment variable in brackets):
   --url <url>                GreptimeDB HTTP API [GREPTIMEDB_URL] (default http://localhost:4000,
