@@ -755,6 +755,9 @@ function SearchRun(props: { draft: () => Draft; issues: () => Issue[] }) {
 
 // ---------------------------------------------------------------- Set data retention
 
+/** "for 30d", or "forever". */
+const keepFor = (ttl: string) => (ttl.toLowerCase() === "forever" ? "forever" : `for ${ttl}`);
+
 function RetentionRun(props: { draft: () => Draft; issues: () => Issue[] }) {
   const plan = computed(() => retentionPlan(props.draft()));
   /** The retention read for a target: undefined while unknown, null when it has none of its own. */
@@ -799,7 +802,7 @@ function RetentionRun(props: { draft: () => Draft; issues: () => Issue[] }) {
     if (!c) return busy() === "check" ? "Reading the current retention…" : "The current retention is not known yet.";
     const what = c.scope === "database" ? `Database ${c.target}` : `Table ${c.target}`;
     if (c.ttl === null) return `${what} has no retention of its own: ${c.scope === "database" ? "its data is kept forever" : "it follows its database"}.`;
-    return `${what} keeps data for ${c.ttl}.`;
+    return `${what} keeps data ${keepFor(c.ttl)}.`;
   };
 
   const apply = async () => {
@@ -824,7 +827,7 @@ function RetentionRun(props: { draft: () => Draft; issues: () => Issue[] }) {
     error.set(null);
     try {
       await sql(connectionOf(d), p.changeSql);
-      applied.set({ revision: d.revision, text: p.ttl ? `${p.scope === "database" ? "Database" : "Table"} ${p.target} now keeps data for ${p.ttl}.` : `${p.scope === "database" ? "Database" : "Table"} ${p.target} no longer has a retention of its own.` });
+      applied.set({ revision: d.revision, text: p.ttl ? `${p.scope === "database" ? "Database" : "Table"} ${p.target} now keeps data ${keepFor(p.ttl)}.` : `${p.scope === "database" ? "Database" : "Table"} ${p.target} no longer has a retention of its own.` });
       toast("Retention applied", "success", p.changeSql);
       current.set(null);
       await check();
@@ -849,6 +852,7 @@ function RetentionRun(props: { draft: () => Draft; issues: () => Issue[] }) {
       />
       <Text class="text-xs font-medium text-muted-foreground">The change</Text>
       <SqlBlock sql={plan().changeSql} testID="retention-sql" />
+      {plan().warning ? <Text class="text-xs text-destructive" testID="retention-warning">{plan().warning!}</Text> : null}
       {error() ? <ErrorBox message={error()!} onDismiss={() => error.set(null)} /> : null}
       {applied()?.revision === props.draft().revision ? <DoneBox message={applied()!.text} testID="retention-done" /> : null}
       {blocking(props.issues()).length ? <Text class="text-xs text-destructive" testID="run-blocked">{`${props.issues().length} ${props.issues().length === 1 ? "problem" : "problems"}: see the steps marked on the left.`}</Text> : null}

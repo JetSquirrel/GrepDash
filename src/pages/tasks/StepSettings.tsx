@@ -282,7 +282,7 @@ function TableSettings(props: { e: StepEditor<"table"> }) {
       placeholder="Choose a table"
       width={320}
       searchable
-      testID="step-table"
+      testID="table-select"
     />
   );
 }
@@ -400,7 +400,10 @@ function FilterSettings(props: { e: StepEditor<"filter"> }) {
           <View class="flex-row flex-wrap items-center" style={{ gap: 6 }}>
             <Dropdown value={c().column || null} items={props.e.upstream().map((f) => ({ value: f.name, title: f.name }))} onChange={(v) => v && set(c().id, { column: v })} placeholder="Column" width={180} testID={`filter-column-${c().id}`} />
             <Dropdown value={c().op} items={OPS.map((o) => ({ value: o, title: o }))} onChange={(v) => v && set(c().id, { op: v as FilterOp })} width={120} />
-            {c().op.startsWith("is") ? null : <TextField value={c().value} onChange={(value) => set(c().id, { value })} placeholder="Value" mono width={180} testID={`filter-value-${c().id}`} />}
+            {/* Always mounted, hidden for the null checks: a conditional that reads the condition would rebuild the field on every key and drop the keys after the first. */}
+            <View style={{ display: c().op.startsWith("is") ? "none" : "flex" }}>
+              <TextField value={c().value} onChange={(value) => set(c().id, { value })} placeholder="Value" mono width={180} testID={`filter-value-${c().id}`} />
+            </View>
             <Button icon="trash" variant="ghost" size="sm" hint="Remove condition" onPress={() => props.e.change({ conditions: conds().filter((x) => x.id !== c().id) })} />
           </View>
         )}
