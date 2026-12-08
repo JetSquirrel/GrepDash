@@ -74,7 +74,7 @@ dashboard "service-overview" {
 
 ## Run
 
-Needs [NSH](https://nsh.dev/docs/getting-started) 0.8.1+ and Rust to build nsh-o11y 0.2.
+Needs [NSH](https://nsh.dev/docs/getting-started) 0.8.1+ and Rust to build nsh-o11y 0.2.1.
 For Web builds, run `rustup target add wasm32-unknown-unknown` and put a WebAssembly-capable `clang` and `llvm-ar` on `PATH`. See the [NSH Web build requirements](https://nsh.dev/docs/web/).
 
 ```sh
