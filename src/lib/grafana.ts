@@ -1,3 +1,4 @@
+import { AGGREGATE_FNS, BUILDER_MODES, checkBuilder, defaultMode, type BuilderFilter, type FilterOp, type QueryBuilder } from "./builder";
 import type { Dashboard, Panel, PanelQuery, PanelType, Row, Threshold, Variable } from "./dashboard";
 
 /** What an import made, and what it could not carry over. */
@@ -115,13 +116,83 @@ function thresholdsOf(p: any): Threshold[] {
     .map((s: any) => ({ value: s.value, color: COLORS[s.color] ?? (typeof s.color === "string" && s.color.startsWith("#") ? s.color : "#e34948") }));
 }
 
-function queriesOf(p: any, title: string, notes: string[]): PanelQuery[] {
+/** The GreptimeDB Grafana datasource's builder operators, as the GrepDash builder names them. */
+const BUILDER_OPS: Record<string, FilterOp> = {
+  "=": "=",
+  "!=": "!=",
+  "<": "<",
+  "<=": "<=",
+  ">": ">",
+  ">=": ">=",
+  LIKE: "like",
+  "NOT LIKE": "not like",
+  IN: "in",
+  "NOT IN": "not in",
+  "IS NULL": "is null",
+  "IS NOT NULL": "is not null",
+  "IS EMPTY": "is empty",
+  "IS NOT EMPTY": "is not empty",
+  "@@": "matches",
+};
+const TIME_RANGE_OP = /^WITH ?IN DASHBOARD TIME RANGE$/i;
+
+/**
+ * A query made in the GreptimeDB Grafana datasource's builder (`editorType: "builder"`) as a GrepDash
+ * builder, or null when it cannot be carried over faithfully (the raw SQL is used then).
+ */
+function builderOf(o: any, type: PanelType, title: string, notes: string[]): QueryBuilder | null {
+  if (!o || typeof o.table !== "string" || !o.table) return null;
+  const columns: any[] = Array.isArray(o.columns) ? o.columns : [];
+  const timeCol = columns.find((c) => /time/i.test(String(c?.hint ?? "")))?.name;
+  const filters: BuilderFilter[] = [];
+  let rangeCol: string | undefined;
+  for (const f of Array.isArray(o.filters) ? o.filters : []) {
+    const op = String(f?.operator ?? "").toUpperCase();
+    if (TIME_RANGE_OP.test(op)) {
+      rangeCol = f.key;
+      continue;
+    }
+    const mapped = BUILDER_OPS[op];
+    if (!mapped || typeof f?.key !== "string") {
+      notes.push(`"${title}": a builder filter (${f?.key ?? "?"} ${f?.operator ?? "?"}) has no GrepDash equivalent; its raw SQL was used`);
+      return null;
+    }
+    if (String(f.condition ?? "AND").toUpperCase() === "OR") {
+      notes.push(`"${title}": the builder ORs filters, which GrepDash's builder does not; its raw SQL was used`);
+      return null;
+    }
+    const raw = f.value;
+    const value = Array.isArray(raw) ? raw.map((x: unknown) => (typeof x === "number" ? x : String(x))) : raw === undefined || raw === null || raw === "" ? undefined : typeof raw === "number" || typeof raw === "boolean" ? raw : String(raw);
+    filters.push({ column: f.key, op: mapped, value });
+  }
+  const aggregates = (Array.isArray(o.aggregates) ? o.aggregates : []).map((a: any) => ({ fn: String(a?.aggregateType ?? "").toLowerCase(), column: a?.column && a.column !== "*" ? String(a.column) : undefined, alias: a?.alias || undefined }));
+  if (aggregates.some((a: { fn: string }) => !(AGGREGATE_FNS as string[]).includes(a.fn))) return null;
+  const time = timeCol ?? rangeCol;
+  const mode = BUILDER_MODES.includes(o.mode) ? o.mode : defaultMode(aggregates.length > 0, type, !!time);
+  const b: QueryBuilder = {
+    table: typeof o.database === "string" && o.database ? `${o.database}.${o.table}` : o.table,
+    mode,
+    time,
+    bucket: "auto",
+    columns: mode === "list" ? columns.map((c) => c?.name).filter((n): n is string => typeof n === "string" && n !== time) : [],
+    aggregates,
+    groupBy: Array.isArray(o.groupBy) ? o.groupBy.map(String) : [],
+    filters,
+    orderBy: (Array.isArray(o.orderBy) ? o.orderBy : []).filter((x: any) => x?.name).map((x: any) => ({ column: String(x.name), desc: String(x.dir).toUpperCase() === "DESC" })),
+    limit: Number(o.limit) > 0 ? Math.round(Number(o.limit)) : 0,
+  };
+  return checkBuilder(b).length ? null : b;
+}
+
+function queriesOf(p: any, title: string, notes: string[], type: PanelType = "timeseries"): PanelQuery[] {
   const out: PanelQuery[] = [];
   for (const t of Array.isArray(p.targets) ? p.targets : []) {
     if (t?.hide) continue;
     const ds = datasourceType(t.datasource ?? p.datasource);
     const legend = typeof t.legendFormat === "string" && t.legendFormat && t.legendFormat !== "__auto" ? t.legendFormat : undefined;
-    if (typeof t.expr === "string" && t.expr.trim()) out.push({ promql: t.expr.trim(), legend });
+    const builder = t.editorType === "builder" ? builderOf(t.builderOptions, type, title, notes) : null;
+    if (builder) out.push({ builder, legend });
+    else if (typeof t.expr === "string" && t.expr.trim()) out.push({ promql: t.expr.trim(), legend });
     else if (typeof t.rawSql === "string" && t.rawSql.trim()) out.push({ sql: t.rawSql.trim(), legend });
     else if (typeof t.sql === "string" && t.sql.trim()) out.push({ sql: t.sql.trim(), legend });
     else if (typeof t.query === "string" && t.query.trim() && /select/i.test(t.query)) out.push({ sql: t.query.trim(), legend });
@@ -147,8 +218,20 @@ function variablesOf(list: any[], notes: string[]): Variable[] {
       notes.push(`variable $${v.name} (an interval) became $__interval; GrepDash picks the step from the time range`);
     } else if (v.type === "constant" || v.type === "textbox") {
       out.push({ ...base, values: [String(v.query ?? v.current?.value ?? "")] });
+    } else if (v.type === "query" && v.query && typeof v.query === "object" && /^(databases|tables|columns|columnValues)$/.test(v.query.queryType ?? v.query.type ?? "")) {
+      // The GreptimeDB Grafana datasource's guided variable queries.
+      const q = v.query;
+      const kind = q.queryType ?? q.type;
+      const table = q.table ? (q.database ? `${q.database}.${q.table}` : String(q.table)) : "";
+      if (kind === "databases") out.push({ ...base, databases: true });
+      else if (kind === "tables") {
+        if (q.database) notes.push(`variable ${v.name}: lists the dashboard's database's tables, not ${q.database}'s`);
+        out.push({ ...base, tables: true });
+      } else if (kind === "columns" && table) out.push({ ...base, columns: table });
+      else if (kind === "columnValues" && table && q.column) out.push({ ...base, table, column: String(q.column) });
+      else notes.push(`variable ${v.name}: its ${kind} query names no table`);
     } else if (v.type === "query") {
-      const q = typeof v.query === "string" ? v.query : (v.query?.query ?? v.definition ?? "");
+      const q = typeof v.query === "string" ? v.query : (v.query?.rawSql ?? v.query?.query ?? v.definition ?? "");
       if (/^\s*label_values\(/.test(q)) out.push({ ...base, promql: q.trim() });
       else if (/select/i.test(q)) out.push({ ...base, query: q.trim() });
       else {
@@ -192,7 +275,7 @@ export function importGrafana(json: string): GrafanaImport {
       return null;
     }
     const before = notes.length;
-    const queries = type === "text" ? [] : queriesOf(p, title, notes);
+    const queries = type === "text" ? [] : queriesOf(p, title, notes, type);
     if (type !== "text" && !queries.length) {
       skipped++;
       // A note about why (a Loki query, say) says more than this one.
