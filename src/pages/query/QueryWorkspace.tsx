@@ -131,7 +131,7 @@ export function QueryWorkspace() {
               class={`flex-row items-center rounded-t-md border-x border-t px-2.5 ${activeTabId() === t().id ? "border-border bg-background" : "border-transparent hover:bg-accent"}`}
               style={{ gap: 6, height: 30, marginTop: 6, maxWidth: 200 }}
             >
-              <Text class={`text-xs ${activeTabId() === t().id ? "font-medium text-foreground" : "text-muted-foreground"}`} style={{ numberOfLines: 1, flexShrink: 1 }}>
+              <Text class={`text-xs ${activeTabId() === t().id ? "font-medium text-foreground" : "text-muted-foreground"}`} style={{ numberOfLines: 1, flexShrink: 1, pointerEvents: "none" }}>
                 {t().title}
               </Text>
               <View role="button" accessibilityLabel={`Close ${t().title}`} onPress={() => closeTab(t().id)} class="rounded hover:bg-secondary" style={{ padding: 1 }}>

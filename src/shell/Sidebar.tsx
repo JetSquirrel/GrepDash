@@ -60,7 +60,7 @@ function Item(props: { item: NavItem; collapsed: boolean }) {
       accessibilityState={{ selected: active() }}
       onPress={() => navigate(props.item.id)}
       class={`flex-row items-center rounded-md ${active() ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60"}`}
-      style={{ gap: 10, height: 34, paddingHorizontal: props.collapsed ? 0 : 10, justifyContent: props.collapsed ? "center" : "flex-start" }}
+      style={{ gap: 10, height: 34, paddingHorizontal: props.collapsed ? 0 : 10, justifyContent: props.collapsed ? "center" : "flex-start", pointerEvents: "box-only" }}
     >
       <Icon name={props.item.icon} size={17} color={active() ? "sidebar-primary" : "sidebar-foreground"} />
       {props.collapsed ? null : (
@@ -129,7 +129,7 @@ export function MobileNav() {
     <View class="flex-row border-t border-border bg-sidebar" style={{ padding: 4, gap: 2 }} testID="mobile-nav">
       <Each of={SECTIONS[0].items}>
         {(item) => (
-          <View role="tab" testID={`nav-${item().id}`} accessibilityLabel={item().label} accessibilityState={{ selected: page() === item().id }} style={{ flex: 1, minWidth: 0 }} onPress={() => navigate(item().id)}>
+          <View role="tab" testID={`nav-${item().id}`} accessibilityLabel={item().label} accessibilityState={{ selected: page() === item().id }} style={{ flex: 1, minWidth: 0, pointerEvents: "box-only" }} onPress={() => navigate(item().id)}>
             {mobileItem(item().label, item().icon, page() === item().id)}
           </View>
         )}
