@@ -1,8 +1,8 @@
 {
   "name": "GrepDash",
   "id": "com.example.grepdash",
-  "version": "0.1.0",
-  "build": 3,
+  "version": "0.2.0",
+  "build": 4,
   "icon": "assets/grepdash-app.png",
   "nsh": ">=0.8.1",
   "web": { "host": "./web-host.js" },
