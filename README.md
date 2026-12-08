@@ -96,7 +96,13 @@ computer**, the desktop app can:
 - stop it, or start it whenever GrepDash opens.
 
 A `greptime` already on `PATH` is offered first, and a GreptimeDB that already answers on port 4000 is used as it is.
-Nothing is installed system-wide. The web build, and any other build that can't run programs, shows the Docker command and
+Nothing is installed system-wide.
+
+For this, `nsh.json` declares capabilities: any network host, https links, the clipboard, the app's data folder, and
+the programs listed in `process.execute`. NSH grants a program only by exact name or absolute path, and the per-user
+data folder can't be named there, so the installed copy is started through the system shell (`cmd.exe` / `/bin/sh`,
+granted by path). It runs from GrepDash's `greptimedb` folder with relative paths, and the release name is checked to
+contain only plain characters before it reaches the command line. The web build, and any other build that can't run programs, shows the Docker command and
 the download links instead.
 
 ### Try it with demo data

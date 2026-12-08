@@ -25,7 +25,8 @@ export interface Sys {
   /** Where the app may keep files; null where it has none (the web). */
   dataDir: string | null;
   run(cmd: string, args: string[], timeoutMs?: number): Promise<{ code: number | null; stdout: string; stderr: string }>;
-  spawn(cmd: string, args: string[]): Child;
+  /** `cwd` must lie in the app's data folder (NSH's fs.write grant). */
+  spawn(cmd: string, args: string[], cwd?: string): Child;
   fetchText(url: string): Promise<string>;
   /** Whether a GreptimeDB answers /health at the URL. */
   healthy(url: string): Promise<boolean>;
@@ -67,6 +68,8 @@ export function pickRelease(json: unknown, platform: string, arch: string): Rele
   const asset = r?.assets?.find((a) => a.name === name);
   const sum = r?.assets?.find((a) => a.name === name.replace(/\.tar\.gz$/, ".sha256sum"));
   if (!version || !asset) throw new Error(`The latest GreptimeDB release has no ${target} archive`);
+  // The version names a folder that a shell command line later holds: plain characters only.
+  if (!SAFE_NAME.test(version)) throw new Error(`Unexpected GreptimeDB release name: ${version}`);
   if (!sum) throw new Error(`The latest GreptimeDB release has no checksum for ${name}`);
   return { version, asset: name, url: asset.browser_download_url, sumUrl: sum.browser_download_url, size: asset.size };
 }
@@ -87,7 +90,8 @@ export const join = (platform: string, ...parts: string[]) => parts.map((p, i) =
  * A system tool by absolute path where its place is fixed, so another program of the same name on
  * PATH (Git's GNU tar on Windows reads `C:\…` as a remote host) is never run instead.
  */
-export function tool(platform: string, name: "curl" | "tar" | "hash"): { cmd: string; args: string[] } {
+export function tool(platform: string, name: "curl" | "tar" | "hash" | "shell"): { cmd: string; args: string[] } {
+  if (name === "shell") return platform === "windows" ? { cmd: "C:\\Windows\\System32\\cmd.exe", args: ["/d", "/c"] } : { cmd: "/bin/sh", args: ["-c"] };
   if (platform === "windows") {
     const sys32 = "C:\\Windows\\System32";
     if (name === "hash") return { cmd: `${sys32}\\certutil.exe`, args: ["-hashfile", "{file}", "SHA256"] };
@@ -183,7 +187,8 @@ export interface Running {
  */
 export async function start(sys: Sys, installed: Installed, onLine: (line: string) => void = () => {}, timeoutMs = 60_000): Promise<Running> {
   const log: string[] = [];
-  const child = sys.spawn(installed.binary, ["standalone", "start", "--data-home", installed.dataHome]);
+  const launch = launchCommand(sys, installed);
+  const child = sys.spawn(launch.cmd, launch.args, launch.cwd);
   child.onLine((l) => {
     log.push(l);
     if (log.length > 200) log.shift();
@@ -199,6 +204,28 @@ export async function start(sys: Sys, installed: Installed, onLine: (line: strin
   }
   child.kill();
   throw new Error(`GreptimeDB did not answer at ${LOCAL_URL} within ${Math.round(timeoutMs / 1000)} s${tail(log)}`);
+}
+
+const SAFE_NAME = /^[\w.-]+$/;
+
+/**
+ * How to start an installed GreptimeDB. NSH grants commands only by exact name or absolute path, and
+ * the copy GrepDash installed sits in a per-user folder no grant can name, so it starts through the
+ * system shell (granted by path): from GrepDash's greptimedb folder, with paths relative to it, so no
+ * user name or space ever reaches the command line. `exec` (sh) and the Windows job object end
+ * greptime itself when it is stopped. A `greptime` on PATH starts directly.
+ */
+export function launchCommand(sys: Pick<Sys, "platform" | "dataDir">, installed: Installed): { cmd: string; args: string[]; cwd?: string } {
+  const root = sys.dataDir ? layout(sys).root : null;
+  const s = sep(sys.platform);
+  const rel = (p: string) => (root && p.startsWith(root + s) ? p.slice(root.length + 1) : null);
+  const bin = rel(installed.binary);
+  const data = rel(installed.dataHome);
+  if (!bin || !data) return { cmd: installed.binary, args: ["standalone", "start", "--data-home", installed.dataHome] };
+  if (![...bin.split(s), ...data.split(s)].every((part) => SAFE_NAME.test(part))) throw new Error(`Unexpected GreptimeDB path: ${installed.binary}`);
+  const shell = tool(sys.platform, "shell");
+  const line = sys.platform === "windows" ? `${bin} standalone start --data-home ${data}` : `exec ./${bin} standalone start --data-home ./${data}`;
+  return { cmd: shell.cmd, args: [...shell.args, line], cwd: root! };
 }
 
 const tail = (log: string[]) => (log.length ? `: ${log.slice(-3).join(" · ")}` : "");

@@ -25,8 +25,8 @@ function realSys(): Sys {
       const r = await run(cmd, args, { timeoutMs: timeoutMs ?? 30_000 });
       return { code: r.code ?? null, stdout: r.stdout, stderr: r.stderr };
     },
-    spawn(cmd, args): Child {
-      const c = spawn(cmd, args, { lines: true });
+    spawn(cmd, args, cwd): Child {
+      const c = spawn(cmd, args, { lines: true, cwd: cwd ?? null });
       const early: string[] = [];
       let listener: ((l: string) => void) | null = null;
       const emit = (l: string) => (listener ? listener(l) : early.push(l));

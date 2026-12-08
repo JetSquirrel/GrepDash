@@ -6,6 +6,29 @@
   "icon": "assets/grepdash-app.png",
   "nsh": ">=0.8.1",
   "web": { "host": "./web-host.js" },
+  "capabilities": {
+    "application": true,
+    "network": { "hosts": ["*"] },
+    "openUrl": { "schemes": ["https"] },
+    "clipboard": true,
+    "fs": { "read": ["${dataDir}"], "write": ["${dataDir}"] },
+    "process": {
+      "execute": [
+        "C:\\Windows\\System32\\cmd.exe",
+        "C:\\Windows\\System32\\curl.exe",
+        "C:\\Windows\\System32\\tar.exe",
+        "C:\\Windows\\System32\\certutil.exe",
+        "/bin/sh",
+        "/usr/bin/curl",
+        "/usr/bin/tar",
+        "/usr/bin/shasum",
+        "curl",
+        "tar",
+        "sha256sum",
+        "greptime"
+      ]
+    }
+  },
   "window": {
     "title": "GrepDash",
     "defaultSize": { "width": 1440, "height": 900 },

@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { findBinary, install, isLocalUrl, manualSteps, onPath, parseSha256, pickRelease, releaseTarget, start, type Child, type Sys } from "./localdb";
+import { findBinary, install, isLocalUrl, launchCommand, manualSteps, onPath, parseSha256, pickRelease, releaseTarget, start, type Child, type Sys } from "./localdb";
 
 const HASH = "286f28cf1ded01c16332f71202e065d1d52fcd3520c47f667103c81b222a595a";
 
@@ -50,8 +50,8 @@ function fake(o: { platform?: string; arch?: string; hash?: string; curlExit?: n
       }
       return { code: 0, stdout: "", stderr: "" };
     },
-    spawn(cmd, args) {
-      calls.push([cmd, ...args].join(" "));
+    spawn(cmd, args, cwd) {
+      calls.push([cmd, ...args].join(" ") + (cwd ? ` (in ${cwd})` : ""));
       if (/curl/.test(cmd)) return child(Promise.resolve(o.curlExit ?? 0), o.curlExit ? ["curl: (22) The requested URL returned error: 404"] : []);
       return child(o.serverExit !== undefined ? Promise.resolve(o.serverExit) : new Promise(() => {}), ["INFO greptime: Starting standalone", "ERROR address in use"]);
     },
@@ -150,6 +150,29 @@ test("a failed download says what curl said", async () => {
   let error = "";
   await install(sys, pickRelease(RELEASE_JSON, "windows", "x86_64")).catch((e) => (error = e.message));
   expect(error).toBe("Downloading greptime-windows-amd64-v1.3.2.tar.gz failed: curl: (22) The requested URL returned error: 404");
+});
+
+test("an installed copy starts through the shell with relative paths; one on PATH starts directly", () => {
+  const winRoot = "C:\\Users\\Jo Ann\\AppData\\Roaming\\grepdash\\greptimedb";
+  const win = { platform: "windows", dataDir: "C:\\Users\\Jo Ann\\AppData\\Roaming\\grepdash" };
+  expect(launchCommand(win, { version: "v1.3.2", binary: `${winRoot}\\v1.3.2\\greptime-windows-amd64-v1.3.2\\greptime.exe`, dataHome: `${winRoot}\\data` })).toEqual({
+    cmd: "C:\\Windows\\System32\\cmd.exe",
+    args: ["/d", "/c", "v1.3.2\\greptime-windows-amd64-v1.3.2\\greptime.exe standalone start --data-home data"],
+    cwd: winRoot,
+  });
+  const mac = { platform: "macos", dataDir: "/Users/jo/Library/Application Support/grepdash" };
+  const macRoot = `${mac.dataDir}/greptimedb`;
+  expect(launchCommand(mac, { version: "v1.3.2", binary: `${macRoot}/v1.3.2/greptime-darwin-arm64-v1.3.2/greptime`, dataHome: `${macRoot}/data` })).toEqual({
+    cmd: "/bin/sh",
+    args: ["-c", "exec ./v1.3.2/greptime-darwin-arm64-v1.3.2/greptime standalone start --data-home ./data"],
+    cwd: macRoot,
+  });
+  expect(launchCommand(mac, { version: "v1.3.2", binary: "greptime", dataHome: `${macRoot}/data` })).toEqual({
+    cmd: "greptime",
+    args: ["standalone", "start", "--data-home", `${macRoot}/data`],
+  });
+  expect(() => launchCommand(mac, { version: "x", binary: `${macRoot}/v1;rm -rf ~/greptime`, dataHome: `${macRoot}/data` })).toThrow(/Unexpected GreptimeDB path/);
+  expect(() => pickRelease({ ...RELEASE_JSON, tag_name: "v1&calc" }, "linux", "x86_64")).toThrow();
 });
 
 test("starting waits for /health, and a server that exits first reports its last lines", async () => {
