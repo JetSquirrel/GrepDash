@@ -64,6 +64,8 @@ function realSys(): Sys {
 }
 
 let sys: Sys = realSys();
+/** The system the install steps use (a fake in tests). */
+export const currentSys = () => sys;
 /** Tests replace the system with a fake. */
 export function useSys(s: Sys) {
   sys = s;

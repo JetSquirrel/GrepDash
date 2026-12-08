@@ -15,6 +15,7 @@ import { checkConnection, loadConnections } from "./src/state/connection";
 import { loadDashboards } from "./src/state/dashboards";
 import { loadDrafts } from "./src/state/drafts";
 import { autoStartLocal, loadLocalDb } from "./src/state/localdb";
+import { loadMcp } from "./src/state/mcpsetup";
 import { loadQueries } from "./src/state/queries";
 import { Loading } from "./src/ui/kit";
 import { phoneLayout } from "./src/ui/layout";
@@ -40,7 +41,7 @@ function renderPage() {
 
 function App() {
   const ready = signal(false);
-  Promise.all([loadPrefs(), loadConnections(), loadQueries(), loadDashboards(), loadDrafts(), loadLocalDb()]).then(async () => {
+  Promise.all([loadPrefs(), loadConnections(), loadQueries(), loadDashboards(), loadDrafts(), loadLocalDb(), loadMcp()]).then(async () => {
     ready.set(true);
     // A GreptimeDB GrepDash installed here starts first when asked to, so the check finds it.
     await autoStartLocal();

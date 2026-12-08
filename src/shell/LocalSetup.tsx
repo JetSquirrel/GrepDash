@@ -50,7 +50,7 @@ export function NoDatabaseBanner() {
   );
 }
 
-function Progress(props: { done: number; total: number }) {
+export function Progress(props: { done: number; total: number }) {
   const pct = () => (props.total ? Math.min(100, (props.done / props.total) * 100) : 0);
   return (
     <View style={{ gap: 4 }}>

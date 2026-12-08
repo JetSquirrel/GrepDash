@@ -116,10 +116,42 @@ export interface Installed {
 
 export type Step = { step: "download"; done: number; total: number } | { step: "verify" } | { step: "extract" };
 
-async function check(p: Promise<{ code: number | null; stdout: string; stderr: string }>, what: string): Promise<string> {
+export async function check(p: Promise<{ code: number | null; stdout: string; stderr: string }>, what: string): Promise<string> {
   const r = await p;
   if (r.code !== 0) throw new Error(`${what} failed${r.stderr.trim() ? `: ${r.stderr.trim().split(/\r?\n/).slice(-3).join(" ")}` : ` (exit ${r.code})`}`);
   return r.stdout;
+}
+
+/**
+ * Downloads `url` to `file` with curl, reporting progress, then checks its SHA-256: a file that does
+ * not match is deleted and the promise rejects.
+ */
+export async function downloadVerified(sys: Sys, d: { url: string; file: string; name: string; size: number; sha256: string }, onStep: (s: Step) => void = () => {}): Promise<void> {
+  onStep({ step: "download", done: 0, total: d.size });
+  const curl = tool(sys.platform, "curl");
+  const child = sys.spawn(curl.cmd, ["-fsSL", "--retry", "3", "-o", d.file, d.url]);
+  const errors: string[] = [];
+  child.onLine((l) => errors.push(l));
+  let finished = false;
+  const progress = (async () => {
+    while (!finished) {
+      await sys.sleep(500);
+      if (!finished) onStep({ step: "download", done: await sys.size(d.file).catch(() => 0), total: d.size });
+    }
+  })();
+  const code = await child.exited;
+  finished = true;
+  await progress;
+  if (code !== 0) throw new Error(`Downloading ${d.name} failed${errors.length ? `: ${errors.slice(-2).join(" ")}` : ` (curl exit ${code})`}`);
+  onStep({ step: "download", done: d.size, total: d.size });
+
+  onStep({ step: "verify" });
+  const hash = tool(sys.platform, "hash");
+  const actual = parseSha256(await check(sys.run(hash.cmd, hash.args.map((a) => (a === "{file}" ? d.file : a)), 180_000), "Checking the download"));
+  if (actual !== d.sha256) {
+    await sys.remove(d.file).catch(() => {});
+    throw new Error(`The download of ${d.name} does not match its published SHA-256 (${actual ?? "none"} ≠ ${d.sha256}); it was deleted`);
+  }
 }
 
 /** Downloads, checks and unpacks a release; resolves with the binary to start. The archive is removed after. */
@@ -133,31 +165,7 @@ export async function install(sys: Sys, release: Release, onStep: (s: Step) => v
   const expected = parseSha256(await sys.fetchText(release.sumUrl));
   if (!expected) throw new Error(`The checksum file for ${release.asset} holds no SHA-256`);
 
-  onStep({ step: "download", done: 0, total: release.size });
-  const curl = tool(sys.platform, "curl");
-  const child = sys.spawn(curl.cmd, ["-fsSL", "--retry", "3", "-o", archive, release.url]);
-  const errors: string[] = [];
-  child.onLine((l) => errors.push(l));
-  let finished = false;
-  const progress = (async () => {
-    while (!finished) {
-      await sys.sleep(500);
-      if (!finished) onStep({ step: "download", done: await sys.size(archive).catch(() => 0), total: release.size });
-    }
-  })();
-  const code = await child.exited;
-  finished = true;
-  await progress;
-  if (code !== 0) throw new Error(`Downloading ${release.asset} failed${errors.length ? `: ${errors.slice(-2).join(" ")}` : ` (curl exit ${code})`}`);
-  onStep({ step: "download", done: release.size, total: release.size });
-
-  onStep({ step: "verify" });
-  const hash = tool(sys.platform, "hash");
-  const actual = parseSha256(await check(sys.run(hash.cmd, hash.args.map((a) => (a === "{file}" ? archive : a)), 180_000), "Checking the download"));
-  if (actual !== expected) {
-    await sys.remove(archive).catch(() => {});
-    throw new Error(`The download of ${release.asset} does not match its published SHA-256 (${actual ?? "none"} ≠ ${expected}); it was deleted`);
-  }
+  await downloadVerified(sys, { url: release.url, file: archive, name: release.asset, size: release.size, sha256: expected }, onStep);
 
   onStep({ step: "extract" });
   await check(sys.run(tool(sys.platform, "tar").cmd, ["-xzf", archive, "-C", dir], 180_000), "Unpacking");

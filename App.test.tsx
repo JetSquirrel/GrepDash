@@ -671,6 +671,17 @@ test("with nothing at localhost, points to setting up GreptimeDB; without proces
   expect(app.texts().some((t) => t.startsWith("docker run -p 127.0.0.1:4000-4003:4000-4003"))).toBe(true);
 });
 
+test("Settings points AI assistants to the MCP server; without processes, to running it from source", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.press("id:nav-settings");
+  await app.waitFor("id:mcp-card");
+  expect(app.texts()).toContain("AI ASSISTANTS (MCP)");
+  expect(app.shows("id:mcp-from-source")).toBe(true);
+  expect(app.shows("id:mcp-install")).toBe(false);
+  await app.press("id:mcp-docs");
+  expect(app.openedUrls()).toContain("https://github.com/JetSquirrel/GrepDash#mcp-server");
+});
+
 test("the setup banner can be dismissed, and stays away while connected", async () => {
   const app = await open("./App.tsx", { ...size, network: greptime(undefined, { [`GET ${DB}/health`]: { error: "connection refused" } }) });
   await app.waitFor("id:no-db-banner");
