@@ -84,8 +84,17 @@ interface Measurable {
   measure(): Promise<{ bounds: { size: { width: number; height: number } }; pagePosition: { x: number; y: number } } | null>;
 }
 
-const rectOf = async (v: Measurable | undefined): Promise<Rect | null> => {
-  const m = await v?.measure().catch(() => null);
+/**
+ * A view's place on screen, or null when it can't be read within `ms`. On the macOS host a `measure()` can
+ * stay pending for good (seen while a panel redraws during a drop); without the limit the drop never ends
+ * and the panel stays lifted.
+ */
+const rectOf = async (v: Measurable | undefined, ms = 500): Promise<Rect | null> => {
+  if (!v) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), ms)));
+  const m = await Promise.race([v.measure().catch(() => null), late]);
+  clearTimeout(timer);
   return m ? { x: m.pagePosition.x, y: m.pagePosition.y, width: m.bounds.size.width, height: m.bounds.size.height } : null;
 };
 
@@ -167,18 +176,22 @@ function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; c
   const dy = new AnimatedValue(0);
   const rx = new AnimatedValue(0);
   const ry = new AnimatedValue(0);
+  // Every panel and row header, measured at once: one round trip to the host instead of one per view.
+  const measureLayout = async (): Promise<{ panels: PanelRect[]; rows: RowRect[] }> => {
+    const dashRows = props.dashboard.rows;
+    const all = dashRows.flatMap((row) => row.panels.map((p) => ({ id: p.id, row: row.title })));
+    const [panelRects, rowRects] = await Promise.all([
+      Promise.all(all.map((p) => rectOf(frames.get(p.id)))),
+      Promise.all(dashRows.map((row) => (row.title ? rectOf(headers.get(row.title)) : Promise.resolve(null)))),
+    ]);
+    const panels = all.flatMap((p, i) => (panelRects[i] ? [{ ...panelRects[i]!, ...p }] : []));
+    const rows = dashRows.flatMap((row, i) => (rowRects[i] ? [{ ...rowRects[i]!, title: row.title }] : []));
+    return { panels, rows };
+  };
+  // Measured when the drag starts, before the dragged panel moves, so the drop needn't wait for it.
+  let layoutAtStart: Promise<{ panels: PanelRect[]; rows: RowRect[] }> | null = null;
   const drop = async (id: string, x: number, y: number) => {
-    const panels: PanelRect[] = [];
-    for (const row of props.dashboard.rows)
-      for (const p of row.panels) {
-        const r = await rectOf(frames.get(p.id));
-        if (r) panels.push({ ...r, id: p.id, row: row.title });
-      }
-    const rows: RowRect[] = [];
-    for (const row of props.dashboard.rows) {
-      const r = await rectOf(headers.get(row.title));
-      if (r && row.title) rows.push({ ...r, title: row.title });
-    }
+    const { panels, rows } = await (layoutAtStart ?? measureLayout());
     const to = dropAt(panels, rows, id, x, y);
     if (to) props.edit?.move(id, to);
   };
@@ -278,10 +291,14 @@ function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; c
                               if (e.key === "ArrowRight" || e.key === "ArrowDown") step(p().id, 1);
                             }}
                             pan={{ x: dx, y: dy }}
-                            onPanStart={() => dragging.set(p().id)}
+                            onPanStart={() => {
+                              layoutAtStart = measureLayout();
+                              dragging.set(p().id);
+                            }}
                             onPanEnd={(e) => {
                               const id = p().id;
                               void (e.cancelled ? Promise.resolve() : drop(id, e.origin.x + e.translation.x, e.origin.y + e.translation.y)).finally(() => {
+                                layoutAtStart = null;
                                 dragging.set(null);
                                 dx.set(0);
                                 dy.set(0);
