@@ -173,6 +173,21 @@ function greptime(seen: Seen = { sql: [], requests: [] }, extra: Record<string, 
 }
 
 const size = { width: 1400, height: 900 };
+
+/**
+ * Presses `selector` once a closing menu's cover has gone. From NSH 0.9 a press through an interactive cover
+ * fails (ERR_NSH_TEST_COVERED): a menu that just closed keeps its cover for its exit animation.
+ */
+async function pressUncovered(app: Awaited<ReturnType<typeof open>>, selector: string, timeout = 2000) {
+  for (let waited = 0; ; waited += 50) {
+    try {
+      return await app.press(selector);
+    } catch (e) {
+      if ((e as { code?: string }).code !== "ERR_NSH_TEST_COVERED" || waited >= timeout) throw e;
+      await app.wait(50);
+    }
+  }
+}
 /** The connection status once connected: a dot whose label names the server. */
 const CONNECTED = "label:GreptimeDB 1.3.1: GreptimeDB 1.3.1 at http://localhost:4000";
 const tabs = (sql: string) => ({ "grepdash.tabs": JSON.stringify({ tabs: [{ id: "a", title: "q", sql }], active: "a" }) });
@@ -738,7 +753,7 @@ test("selects two hosts and refreshes dashboard SQL and PromQL filters", async (
   await app.waitFor("id:chart-traffic");
   await app.press("id:var-host");
   await app.press("id:menu-web-1");
-  await app.press("id:var-host");
+  await pressUncovered(app, "id:var-host");
   await app.press("id:menu-web-2");
   await app.waitUntil(() => seen.sql.some((q) => q.includes("host IN ('web-1','web-2')")));
   await app.waitUntil(() => seen.requests.some((r) => new URL(r.url).searchParams.get("query")?.includes('host=~"(web-1|web-2)"') === true));
