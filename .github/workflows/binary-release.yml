@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  NSH_VERSION: v0.8.1
+  NSH_VERSION: v0.9.0
   RUST_VERSION: 1.98.1
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
@@ -31,17 +31,17 @@ jobs:
             arch: x86_64
             runner: windows-2025
             distribution: nsh-windows-x86_64.zip
-            sha256: 8f9f818b5fa36c576adc910689842fe241c919b59fe4fff51d45caacda79d274
+            sha256: 2fded0e8d9634a81e4d9cabba297a7e1a17786664f318eb19851c873e856a8c4
           - target: linux
             arch: x86_64
             runner: ubuntu-24.04
             distribution: nsh-linux-x86_64.tar.gz
-            sha256: 3c75ac3c33a3e1b589a920e7c13899b412e403387e4882f9ebca5d73a144b076
+            sha256: d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200
           - target: macos
             arch: arm64
             runner: macos-15
             distribution: nsh-macos-arm64.tar.gz
-            sha256: 9ecbf28fb7ecca8793c07adda622df5aaed51bf16bdd148c98738750f2f12c55
+            sha256: eed54ce5bdcafee33fcc99d63203b5bfcae478cb805c72df35c8b65aa27a9913
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
