@@ -458,7 +458,7 @@ test("opening an imported table uses the database where the batch was written", 
 
   await app.press("id:db-switcher");
   await app.press("id:menu-db:other");
-  await app.press("id:open-target");
+  await pressUncovered(app, "id:open-target");
   await app.waitFor("id:table-name");
   expect(app.texts()).toContain("public.app_logs");
 });
@@ -772,7 +772,7 @@ test("moves a legacy dashboard into a nested folder", async () => {
   await app.press("id:move-example");
   await app.press("id:menu-/Ops/Hosts");
   await app.waitUntil(() => !app.shows("id:dash-example"));
-  await app.press("id:folder-Ops");
+  await pressUncovered(app, "id:folder-Ops");
   await app.press("id:folder-Ops/Hosts");
   await app.press("id:dash-example");
   await app.waitFor("id:dashboard-title");
@@ -789,7 +789,7 @@ test("adds a panel in the dashboard editor and saves the dashboard", async () =>
   await app.press("id:add-panel");
   await app.press("id:menu-stat");
   await app.waitFor("id:panel-stat_1");
-  await app.press("id:dash-save");
+  await pressUncovered(app, "id:dash-save");
   await app.waitFor("id:dashboard-title");
   const saved = JSON.parse(app.storage()["grepdash.dashboards"]);
   expect(saved.length).toBe(2);
