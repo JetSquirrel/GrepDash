@@ -1,5 +1,6 @@
 import { effect, Picker, signal, Text, untracked, View } from "nsh";
 import { BUILTIN_PIPELINES, errorMessage, influxWrite, ingestLogs, listPipelines, type Precision } from "../lib/greptime";
+import { latest } from "../lib/latest";
 import { openInQuery, takeIntent, toast } from "../state/app";
 import { compactWorkspace } from "../ui/layout";
 import { connection, dbVersion } from "../state/connection";
@@ -51,13 +52,15 @@ export function IngestPage() {
   const error = signal<string | null>(null);
   const done = signal<string | null>(null);
   const pipelines = signal<string[]>(BUILTIN_PIPELINES);
+  const begin = latest();
 
   effect(() => {
     dbVersion();
     const c = connection();
+    const current = begin();
     untracked(() =>
       listPipelines(c)
-        .then((ps) => pipelines.set([...BUILTIN_PIPELINES, ...ps.map((p) => p.name).filter((n) => !BUILTIN_PIPELINES.includes(n))]))
+        .then((ps) => current() && pipelines.set([...BUILTIN_PIPELINES, ...ps.map((p) => p.name).filter((n) => !BUILTIN_PIPELINES.includes(n))]))
         .catch(() => {}),
     );
   });

@@ -2,6 +2,7 @@ import { Clipboard, cleanup, effect, Scroll, signal, Text, untracked, View } fro
 import { compactWorkspace, WorkspaceSplit } from "../ui/layout";
 import { LogStore, LogView, type LogEntry, type LogLevel } from "nsh-o11y";
 import { describe, errorMessage, escapeLiteral, quoteIdent, sql, tables, timestampScale, toMillis, type ColumnInfo, type ColumnSchema } from "../lib/greptime";
+import { latest } from "../lib/latest";
 import { formatDateTime } from "../lib/results";
 import { TRACES_TABLE } from "../lib/traces";
 import { openInQuery, openTrace, takeIntent, toast } from "../state/app";
@@ -134,42 +135,54 @@ export function LogsPage() {
   const lastSql = signal("");
   let newest = 0;
   let liveTimer: number | undefined;
+  const begin = latest();
+  const beginTables = latest();
+  /** Whether the lines shown are still those of the last load. */
+  let shown = begin();
+  /** The load whose tail is out: one at a time, so two do not add the same lines. */
+  let tailing: typeof shown | null = null;
 
   const load = async () => {
     const t = table();
     if (!t) return;
     const c = connection();
+    const current = (shown = begin());
     loading.set(true);
     error.set(null);
     try {
       const m = guessMapping(await describe(c, c.database, t));
+      if (!current()) return;
       mapping.set(m);
       if (!m) throw new Error(`${t} has no timestamp and text columns to read as logs`);
       const q = logsSql({ table: t, m, seconds: rangeSeconds(range()), search: search(), where: where(), limit: Math.min(Math.max(parseInt(limit(), 10) || 2000, 1), 100_000) });
       lastSql.set(q);
       const r = await sql(c, q);
+      if (!current()) return;
       const out = r.outputs[0];
       const entries = out && out.kind === "records" ? toEntries(out.columns, out.rows, m) : [];
       store.setEntries(entries.slice().reverse());
       newest = entries.length ? entries[0].time : Date.now() - rangeSeconds(range()) * 1000;
       count.set(entries.length);
     } catch (e) {
+      if (!current()) return;
       error.set(errorMessage(e));
       store.clear();
       count.set(0);
     } finally {
-      loading.set(false);
+      if (current()) loading.set(false);
     }
   };
 
-  /** Live tail: the lines newer than the newest shown, every 3 seconds. */
+  /** Live tail: the lines newer than the newest shown, every 3 seconds, or once the last answer is in when that is later. */
   const tail = async () => {
     const t = table();
     const m = mapping();
-    if (!t || !m || loading()) return;
+    if (!t || !m || loading() || tailing === shown) return;
+    const current = (tailing = shown);
     try {
       const q = logsSql({ table: t, m, seconds: rangeSeconds(range()), search: search(), where: where(), limit: 5000, after: newest });
       const r = await sql(connection(), q);
+      if (!current()) return;
       const out = r.outputs[0];
       const entries = out && out.kind === "records" ? toEntries(out.columns, out.rows, m) : [];
       if (entries.length) {
@@ -178,8 +191,11 @@ export function LogsPage() {
         count.update((n) => n + entries.length);
       }
     } catch (e) {
+      if (!current()) return;
       live.set(false);
       toast("Live tail stopped", "error", errorMessage(e));
+    } finally {
+      if (tailing === current) tailing = null;
     }
   };
   effect(() => {
@@ -198,15 +214,17 @@ export function LogsPage() {
         table.set(fromIntent.table);
         where.set(fromIntent.where);
       }
+      const current = beginTables();
       tables(c, c.database)
         .then((ts) => {
+          if (!current()) return;
           hasTraces.set(ts.some((t) => t.name === TRACES_TABLE));
           const names = ts.filter((t) => t.engine !== "metric" && t.type === "BASE TABLE" && !t.name.startsWith("opentelemetry_traces")).map((t) => t.name);
           tableNames.set(names);
           if (!table() || !names.includes(table()!)) table.set(names.find((n) => /log/i.test(n)) ?? names[0] ?? null);
           void load();
         })
-        .catch((e) => error.set(errorMessage(e)));
+        .catch((e) => current() && error.set(errorMessage(e)));
     });
   });
 

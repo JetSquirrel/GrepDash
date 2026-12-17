@@ -1,6 +1,7 @@
 import { Clipboard, computed, effect, List, Scroll, signal, Text, untracked, View } from "nsh";
 import { DataTable } from "nsh/base";
 import { describe, errorMessage, quoteIdent, showCreate, sql, tables, type ColumnInfo, type Records, type TableInfo } from "../lib/greptime";
+import { latest } from "../lib/latest";
 import { formatNumber } from "../lib/results";
 import { openInQuery, openLogs, prefs, takeIntent, toast } from "../state/app";
 import { connection, dbVersion } from "../state/connection";
@@ -24,38 +25,50 @@ export function TableBrowser() {
   const tab = signal<Tab>("columns");
   const error = signal<string | null>(null);
   const detailLoading = signal(false);
+  const beginList = latest();
+  const beginOpen = latest();
+  /** Whether the details shown are still those of the table opened last. */
+  let opened = beginOpen();
   // Another page asked for a table: it opens once the list has loaded.
   const wanted = takeIntent("table");
   if (wanted) selected.set(wanted);
 
   const loadTables = async () => {
+    const current = beginList();
     loading.set(true);
     error.set(null);
     try {
-      list.set(await tables(connection(), connection().database));
+      const found = await tables(connection(), connection().database);
+      if (!current()) return;
+      list.set(found);
       if (selected() && !list().some((t) => t.name === selected())) selected.set(null);
       if (selected()) void open(selected()!);
     } catch (e) {
+      if (!current()) return;
       error.set(errorMessage(e));
       list.set([]);
     } finally {
-      loading.set(false);
+      if (current()) loading.set(false);
     }
   };
   const open = async (name: string) => {
+    const current = (opened = beginOpen());
     selected.set(name);
     detailLoading.set(true);
     data.set(null);
     ddl.set("");
     try {
       const c = connection();
-      columns.set(await describe(c, c.database, name));
+      const found = await describe(c, c.database, name);
+      if (!current()) return;
+      columns.set(found);
       if (tab() !== "columns") await loadTab(tab());
     } catch (e) {
+      if (!current()) return;
       error.set(errorMessage(e));
       columns.set([]);
     } finally {
-      detailLoading.set(false);
+      if (current()) detailLoading.set(false);
     }
   };
   const timeColumn = () => columns().find((c) => c.semantic.toUpperCase() === "TIMESTAMP")?.name;
@@ -67,14 +80,18 @@ export function TableBrowser() {
     const c = connection();
     const name = selected();
     if (!name) return;
+    const current = opened;
     try {
-      if (t === "ddl" && !ddl()) ddl.set(await showCreate(c, c.database, name));
+      if (t === "ddl" && !ddl()) {
+        const text = await showCreate(c, c.database, name);
+        if (current()) ddl.set(text);
+      }
       if (t === "data" && !data()) {
         const r = await sql(c, previewSql());
-        data.set((r.outputs.find((o) => o.kind === "records") as Records) ?? null);
+        if (current()) data.set((r.outputs.find((o) => o.kind === "records") as Records) ?? null);
       }
     } catch (e) {
-      error.set(errorMessage(e));
+      if (current()) error.set(errorMessage(e));
     }
   };
 
