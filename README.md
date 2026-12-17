@@ -103,9 +103,8 @@ Beside `values`, `query` (SQL) and `promql` (`label_values(…)`), a variable ca
 
 ## Run
 
-Needs [NSH](https://nsh.dev/docs/getting-started) 0.9.0+ and Rust to build nsh-o11y 0.3.0. From NSH 0.8, run `nsh update` once to reach 0.9.
+Needs [NSH](https://nsh.dev/docs/getting-started) 0.10.0+ and Rust to build nsh-o11y 0.4.0. From NSH 0.9, run `nsh upgrade`.
 For Web builds, run `rustup target add wasm32-unknown-unknown` and put a WebAssembly-capable `clang` and `llvm-ar` on `PATH` (Apple's `clang` has no WebAssembly target: use Homebrew's `llvm`). See the [NSH Web build requirements](https://nsh.dev/docs/web/).
-On NSH 0.9.0 itself, Web builds stop at `nsh-testing` (`&screen::Screen` is not an iterator, [longbridge/nsh#5348](https://github.com/longbridge/nsh/issues/5348)); the fix ships in the next NSH release. Desktop builds are not affected.
 
 ```sh
 nsh run .                        # desktop, hot reload
