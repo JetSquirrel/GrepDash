@@ -14,10 +14,10 @@
     "fs": { "read": ["${dataDir}"], "write": ["${dataDir}"] },
     "process": {
       "execute": [
-        "C:\\Windows\\System32\\cmd.exe",
-        "C:\\Windows\\System32\\curl.exe",
-        "C:\\Windows\\System32\\tar.exe",
-        "C:\\Windows\\System32\\certutil.exe",
+        "//./C:/Windows/System32/cmd.exe",
+        "//./C:/Windows/System32/curl.exe",
+        "//./C:/Windows/System32/tar.exe",
+        "//./C:/Windows/System32/certutil.exe",
         "/bin/sh",
         "/usr/bin/curl",
         "/usr/bin/tar",

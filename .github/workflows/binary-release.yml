@@ -113,6 +113,12 @@ jobs:
             macos) ditto -c -k --keepParent .nsh/ci/package/GrepDash.app "$asset.zip" ;;
           esac
 
+      - name: Run the system programs the installers use
+        # The Linux job's headless tests check their grants.
+        if: matrix.target != 'linux'
+        shell: bash
+        run: nsh test Programs.test.tsx --target ${{ matrix.target }}
+
       - name: Upload binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
