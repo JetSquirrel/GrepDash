@@ -4,6 +4,7 @@ import { DataTable } from "nsh/base";
 import { compactWorkspace, WorkspaceSplit } from "../ui/layout";
 import { TimeSeriesChart, createChartSync } from "nsh-o11y";
 import { errorMessage, metricNames, promLabels, promLabelValues, promRange, type PromSeries } from "../lib/greptime";
+import { latest } from "../lib/latest";
 import { chartFromMatrix, formatNumber, seriesLabel, seriesStats } from "../lib/results";
 import { toast } from "../state/app";
 import { connection, dbVersion } from "../state/connection";
@@ -48,16 +49,19 @@ export function MetricsPage() {
   const labels = signal<string[]>([]);
   const sync = createChartSync();
   let controller: AbortController | undefined;
+  const beginNames = latest();
+  const beginLabels = latest();
 
   effect(() => {
     dbVersion();
     const c = connection();
     untracked(() => {
+      const current = beginNames();
       namesLoading.set(true);
       metricNames(c)
-        .then((n) => names.set(n))
-        .catch(() => names.set([]))
-        .finally(() => namesLoading.set(false));
+        .then((n) => current() && names.set(n))
+        .catch(() => current() && names.set([]))
+        .finally(() => current() && namesLoading.set(false));
     });
   });
 
@@ -67,12 +71,13 @@ export function MetricsPage() {
     const s = selector();
     const metric = s?.metric ?? "";
     untracked(() => {
+      const current = beginLabels();
       if (!metric) return labels.set([]);
       const end = Math.floor(Date.now() / 1000);
       const field = query().match(/__field__\s*=\s*"([^"]+)"/)?.[1];
       promLabels(connection(), field ? `${metric}{__field__="${field}"}` : metric, end - rangeSeconds(range()), end)
-        .then((l) => labels.set(l))
-        .catch(() => labels.set([]));
+        .then((l) => current() && labels.set(l))
+        .catch(() => current() && labels.set([]));
     });
   });
 
@@ -80,7 +85,7 @@ export function MetricsPage() {
     const q = query().trim();
     if (!q) return;
     controller?.abort();
-    controller = new AbortController();
+    const request = (controller = new AbortController());
     const seconds = rangeSeconds(range());
     const end = Math.floor(Date.now() / 1000);
     const start = end - seconds;
@@ -88,13 +93,13 @@ export function MetricsPage() {
     running.set(true);
     error.set(null);
     try {
-      const series = await promRange(connection(), q, start, end, step, controller.signal);
+      const series = await promRange(connection(), q, start, end, step, request.signal);
       result.set({ series, start, end, step, query: q });
     } catch (e) {
       const m = errorMessage(e);
       if (m !== "Cancelled") error.set(m);
     } finally {
-      running.set(false);
+      if (controller === request) running.set(false);
     }
   };
 

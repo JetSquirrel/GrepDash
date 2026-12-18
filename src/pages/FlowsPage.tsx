@@ -1,5 +1,6 @@
 import { effect, List, Scroll, signal, Text, untracked, View } from "nsh";
 import { errorMessage, listFlows, quoteIdent, sql, type FlowInfo } from "../lib/greptime";
+import { latest } from "../lib/latest";
 import { formatAgo, formatDateTime } from "../lib/results";
 import { openInQuery, takeIntent, toast } from "../state/app";
 import { connection, dbVersion } from "../state/connection";
@@ -30,16 +31,20 @@ export function FlowsPage() {
   const selected = signal<string | null>(takeIntent("flow") ?? null);
   const busy = signal(false);
 
+  const begin = latest();
   const load = async () => {
+    const current = begin();
     loading.set(true);
     error.set(null);
     try {
-      flows.set(await listFlows(connection()));
+      const found = await listFlows(connection());
+      if (!current()) return;
+      flows.set(found);
       if (!flows().some((f) => f.name === selected())) selected.set(flows()[0]?.name ?? null);
     } catch (e) {
-      error.set(errorMessage(e));
+      if (current()) error.set(errorMessage(e));
     } finally {
-      loading.set(false);
+      if (current()) loading.set(false);
     }
   };
   effect(() => {
