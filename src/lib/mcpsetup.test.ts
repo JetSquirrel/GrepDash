@@ -82,9 +82,9 @@ test("installs the MCP server into the app's data folder after checking its SHA-
   expect(calls).toEqual([
     `mkdir ${dir}`,
     "fetch https://dl/SHA256SUMS",
-    `C:\\Windows\\System32\\curl.exe -fsSL --retry 3 -o ${dir}\\grepdash-mcp-0.2.0-windows-x86_64.tar.gz https://dl/grepdash-mcp-0.2.0-windows-x86_64.tar.gz`,
-    `C:\\Windows\\System32\\certutil.exe -hashfile ${dir}\\grepdash-mcp-0.2.0-windows-x86_64.tar.gz SHA256`,
-    `C:\\Windows\\System32\\tar.exe -xzf ${dir}\\grepdash-mcp-0.2.0-windows-x86_64.tar.gz -C ${dir}`,
+    `//./C:/Windows/System32/curl.exe -fsSL --retry 3 -o ${dir}\\grepdash-mcp-0.2.0-windows-x86_64.tar.gz https://dl/grepdash-mcp-0.2.0-windows-x86_64.tar.gz`,
+    `//./C:/Windows/System32/certutil.exe -hashfile ${dir}\\grepdash-mcp-0.2.0-windows-x86_64.tar.gz SHA256`,
+    `//./C:/Windows/System32/tar.exe -xzf ${dir}\\grepdash-mcp-0.2.0-windows-x86_64.tar.gz -C ${dir}`,
     `rm ${dir}\\grepdash-mcp-0.2.0-windows-x86_64.tar.gz`,
   ]);
   expect([...new Set(steps)]).toEqual(["download", "verify", "extract"]);
@@ -96,14 +96,14 @@ test("a download that does not match is deleted, and a copy in use is left alone
   let err = "";
   await installMcp(bad.sys, release).catch((e) => (err = String(e)));
   expect(err).toContain("does not match its published SHA-256");
-  expect(bad.calls.some((c) => c.startsWith("C:\\Windows\\System32\\tar.exe"))).toBe(false);
+  expect(bad.calls.some((c) => c.startsWith("//./C:/Windows/System32/tar.exe"))).toBe(false);
 
   const busy = fake({ inUse: true });
   busy.files.add(mcpLayout(busy.sys).binary);
   await installMcp(busy.sys, release).catch((e) => (err = String(e)));
   expect(err).toContain("The MCP server is in use: quit the assistants that run it, then try again");
   expect(busy.files.has(mcpLayout(busy.sys).binary)).toBe(true);
-  expect(busy.calls.some((c) => c.startsWith("C:\\Windows\\System32\\tar.exe"))).toBe(false);
+  expect(busy.calls.some((c) => c.startsWith("//./C:/Windows/System32/tar.exe"))).toBe(false);
 });
 
 test("the setup an assistant needs, without the password", () => {

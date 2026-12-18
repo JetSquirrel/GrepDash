@@ -19,10 +19,37 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
 
 jobs:
+  changes:
+    # Whether to run the installers' system programs on a real Windows and macOS: about 30 minutes on Windows, so
+    # only when what grants or runs them changed. A tag push or a manual run always does.
+    name: What changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      programs: ${{ steps.diff.outputs.programs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - id: diff
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          programs=true
+          if [[ "$GITHUB_REF_TYPE" != tag && "$GITHUB_EVENT_NAME" != workflow_dispatch ]] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            git diff --name-only "$BASE" "$GITHUB_SHA" | tee changed.txt
+            grep -qxE 'nsh\.json|nsh\.lock|src/lib/(localdb|mcpsetup)\.ts|src/state/localdb\.ts|Programs\.test\.tsx|ProgramsFixture\.tsx|\.github/workflows/binary-release\.yml' changed.txt || programs=false
+          fi
+          echo "programs=$programs" | tee -a "$GITHUB_OUTPUT"
+
   package:
     name: Package ${{ matrix.target }} ${{ matrix.arch }}
+    needs: changes
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # Running the programs builds a real host for the tests: Windows took 48 minutes in all.
+    timeout-minutes: ${{ needs.changes.outputs.programs == 'true' && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -112,6 +139,12 @@ jobs:
             linux) mv .nsh/ci/package/GrepDash.tar.gz "$asset.tar.gz" ;;
             macos) ditto -c -k --keepParent .nsh/ci/package/GrepDash.app "$asset.zip" ;;
           esac
+
+      - name: Run the system programs the installers use
+        # The Linux job's headless tests check their grants.
+        if: matrix.target != 'linux' && needs.changes.outputs.programs == 'true'
+        shell: bash
+        run: nsh test Programs.test.tsx --target ${{ matrix.target }}
 
       - name: Upload binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

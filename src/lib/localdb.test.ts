@@ -120,9 +120,9 @@ test("Windows: downloads with System32's curl, checks with certutil, unpacks wit
     `mkdir ${root}\\v1.3.2`,
     `mkdir ${root}\\data`,
     `fetch ${r.sumUrl}`,
-    `C:\\Windows\\System32\\curl.exe -fsSL --retry 3 -o ${archive} ${r.url}`,
-    `C:\\Windows\\System32\\certutil.exe -hashfile ${archive} SHA256`,
-    `C:\\Windows\\System32\\tar.exe -xzf ${archive} -C ${root}\\v1.3.2`,
+    `//./C:/Windows/System32/curl.exe -fsSL --retry 3 -o ${archive} ${r.url}`,
+    `//./C:/Windows/System32/certutil.exe -hashfile ${archive} SHA256`,
+    `//./C:/Windows/System32/tar.exe -xzf ${archive} -C ${root}\\v1.3.2`,
     `rm ${archive}`,
   ]);
   expect(steps[0]).toBe("download");
@@ -156,7 +156,7 @@ test("an installed copy starts through the shell with relative paths; one on PAT
   const winRoot = "C:\\Users\\Jo Ann\\AppData\\Roaming\\grepdash\\greptimedb";
   const win = { platform: "windows", dataDir: "C:\\Users\\Jo Ann\\AppData\\Roaming\\grepdash" };
   expect(launchCommand(win, { version: "v1.3.2", binary: `${winRoot}\\v1.3.2\\greptime-windows-amd64-v1.3.2\\greptime.exe`, dataHome: `${winRoot}\\data` })).toEqual({
-    cmd: "C:\\Windows\\System32\\cmd.exe",
+    cmd: "//./C:/Windows/System32/cmd.exe",
     args: ["/d", "/c", "v1.3.2\\greptime-windows-amd64-v1.3.2\\greptime.exe standalone start --data-home data"],
     cwd: winRoot,
   });

@@ -112,6 +112,7 @@ nsh run . --target web           # browser
 nsh check .                      # type check
 nsh test .                       # headless tests, GreptimeDB stubbed
 nsh test Navigation.test.tsx --target macos   # sidebar regression tests on the real AppKit host
+nsh test Programs.test.tsx --target macos     # runs the shell, curl, tar and checksum tool the installers use
 nsh package . --target windows   # or macos / linux / web
 ```
 

@@ -87,15 +87,21 @@ const sep = (platform: string) => (platform === "windows" ? "\\" : "/");
 export const join = (platform: string, ...parts: string[]) => parts.map((p, i) => (i ? p.replace(/^[\\/]+/, "") : p.replace(/[\\/]+$/, ""))).join(sep(platform));
 
 /**
+ * NSH drops all of `process.execute` when one entry is not an absolute path on the system that packages the app,
+ * and `C:\…` is not one on macOS and Linux. `//./C:/…` names the same file on Windows and is absolute everywhere.
+ */
+const SYSTEM32 = "//./C:/Windows/System32";
+
+/**
  * A system tool by absolute path where its place is fixed, so another program of the same name on
  * PATH (Git's GNU tar on Windows reads `C:\…` as a remote host) is never run instead.
+ * nsh.json's `process.execute` grants each by this exact spelling.
  */
 export function tool(platform: string, name: "curl" | "tar" | "hash" | "shell"): { cmd: string; args: string[] } {
-  if (name === "shell") return platform === "windows" ? { cmd: "C:\\Windows\\System32\\cmd.exe", args: ["/d", "/c"] } : { cmd: "/bin/sh", args: ["-c"] };
+  if (name === "shell") return platform === "windows" ? { cmd: `${SYSTEM32}/cmd.exe`, args: ["/d", "/c"] } : { cmd: "/bin/sh", args: ["-c"] };
   if (platform === "windows") {
-    const sys32 = "C:\\Windows\\System32";
-    if (name === "hash") return { cmd: `${sys32}\\certutil.exe`, args: ["-hashfile", "{file}", "SHA256"] };
-    return { cmd: `${sys32}\\${name}.exe`, args: [] };
+    if (name === "hash") return { cmd: `${SYSTEM32}/certutil.exe`, args: ["-hashfile", "{file}", "SHA256"] };
+    return { cmd: `${SYSTEM32}/${name}.exe`, args: [] };
   }
   if (platform === "macos") return name === "hash" ? { cmd: "/usr/bin/shasum", args: ["-a", "256", "{file}"] } : { cmd: `/usr/bin/${name}`, args: [] };
   return name === "hash" ? { cmd: "sha256sum", args: ["{file}"] } : { cmd: name, args: [] };
