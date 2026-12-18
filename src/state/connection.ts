@@ -1,5 +1,6 @@
 import { computed, signal } from "nsh";
 import { databases, errorMessage, health, type Connection } from "../lib/greptime";
+import { latest } from "../lib/latest";
 import { load, save } from "./store";
 
 /** The local UTC offset as GreptimeDB takes it in x-greptime-timezone ("+08:00"). */
@@ -89,13 +90,20 @@ export type Status = { state: "checking" } | { state: "ok"; version: string } | 
 export const status = signal<Status>({ state: "checking" });
 export const databaseList = signal<string[]>([]);
 
+const beginCheck = latest();
+
 export async function checkConnection() {
+  const current = beginCheck();
+  const c = connection();
   status.set({ state: "checking" });
   try {
-    const version = await health(connection());
+    const version = await health(c);
+    if (!current()) return;
     status.set({ state: "ok", version });
-    databaseList.set(await databases(connection()).catch(() => []));
+    const found = await databases(c).catch(() => []);
+    if (current()) databaseList.set(found);
   } catch (e) {
+    if (!current()) return;
     status.set({ state: "error", message: errorMessage(e) });
     databaseList.set([]);
   }

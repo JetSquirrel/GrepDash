@@ -1,6 +1,7 @@
 import { computed, effect, List, signal, Text, untracked, View } from "nsh";
 import { Editor, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { BUILTIN_PIPELINES, deletePipeline, dryRunPipeline, errorMessage, getPipeline, listPipelines, savePipeline, type DryRunResult, type Pipeline } from "../lib/greptime";
+import { latest } from "../lib/latest";
 import { formatAgo } from "../lib/results";
 import { ingestWithPipeline, toast } from "../state/app";
 import { connection, dbVersion } from "../state/connection";
@@ -64,14 +65,18 @@ export function PipelinesPage() {
   const error = signal<string | null>(null);
   const filter = signal("");
 
+  const beginList = latest();
+  const beginOpen = latest();
   const load = async () => {
+    const current = beginList();
     loading.set(true);
     try {
-      list.set(await listPipelines(connection()));
+      const found = await listPipelines(connection());
+      if (current()) list.set(found);
     } catch (e) {
-      error.set(errorMessage(e));
+      if (current()) error.set(errorMessage(e));
     } finally {
-      loading.set(false);
+      if (current()) loading.set(false);
     }
   };
   effect(() => {
@@ -81,21 +86,24 @@ export function PipelinesPage() {
   });
 
   const open = async (n: string) => {
+    const isLatest = beginOpen();
     selected.set(n);
     isNew.set(false);
     dry.set(null);
     error.set(null);
     try {
       const p = await getPipeline(connection(), n);
+      if (!isLatest()) return;
       current.set(p);
       name.set(p.name);
       yaml.set(p.content ?? "");
       saved.set(p.content ?? "");
     } catch (e) {
-      error.set(errorMessage(e));
+      if (isLatest()) error.set(errorMessage(e));
     }
   };
   const create = () => {
+    beginOpen(); // a pipeline still loading does not replace the new one
     selected.set(null);
     current.set(null);
     isNew.set(true);

@@ -1,6 +1,7 @@
 import { computed, effect, signal, Text, untracked, View } from "nsh";
 import { Tree } from "nsh/base";
 import { allColumns, errorMessage, tables, type TableInfo } from "../../lib/greptime";
+import { latest } from "../../lib/latest";
 import { connection, dbVersion } from "../../state/connection";
 import { Icon } from "../../ui/icons";
 import { Button, EmptyState, Loading, TextField } from "../../ui/kit";
@@ -20,18 +21,21 @@ export function SchemaExplorer(props: { onPreview: (table: string, timeColumn?: 
   const filter = signal("");
   const expanded = signal<string[]>([]);
 
+  const begin = latest();
   const load = async () => {
+    const current = begin();
     loading.set(true);
     error.set(null);
     try {
       const c = connection();
       const [ts, cs] = await Promise.all([tables(c, c.database), allColumns(c, c.database)]);
+      if (!current()) return;
       list.set(ts);
       cols.set(cs);
     } catch (e) {
-      error.set(errorMessage(e));
+      if (current()) error.set(errorMessage(e));
     } finally {
-      loading.set(false);
+      if (current()) loading.set(false);
     }
   };
   effect(() => {

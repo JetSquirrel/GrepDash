@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  NSH_VERSION: v0.9.0
+  NSH_VERSION: v0.10.0
   RUST_VERSION: 1.98.1
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
@@ -31,17 +31,17 @@ jobs:
             arch: x86_64
             runner: windows-2025
             distribution: nsh-windows-x86_64.zip
-            sha256: 2fded0e8d9634a81e4d9cabba297a7e1a17786664f318eb19851c873e856a8c4
+            sha256: 2afa06c3d2514c062a7b02d7acec1a3ff6bdd8a3187b9dc40cc804e23681c8d2
           - target: linux
             arch: x86_64
             runner: ubuntu-24.04
             distribution: nsh-linux-x86_64.tar.gz
-            sha256: d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200
+            sha256: e3cf02629ba3efc781f76a60a29b7a85d89c5fba700dc868f346136f987e7f01
           - target: macos
             arch: arm64
             runner: macos-15
             distribution: nsh-macos-arm64.tar.gz
-            sha256: eed54ce5bdcafee33fcc99d63203b5bfcae478cb805c72df35c8b65aa27a9913
+            sha256: 023f7b2d5c6fa2cc8d4bfe7e65810424234bdd0b3eb4f2f7d0f4dfec96026301
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,7 +101,10 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           nsh --version
-          nsh package . --target "$TARGET" --out .nsh/ci/package
+          # From NSH 0.10 a macOS app is signed only when asked; unsigned, its bundle fails codesign --verify.
+          sign=()
+          if [[ "$TARGET" == macos ]]; then sign=(--sign -); fi
+          nsh package . --target "$TARGET" --out .nsh/ci/package ${sign[@]+"${sign[@]}"}
           mkdir -p dist
           asset="dist/GrepDash-$APP_VERSION-$TARGET-$ARCH"
           case "$TARGET" in

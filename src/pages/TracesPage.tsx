@@ -2,6 +2,7 @@ import { Clipboard, computed, effect, Scroll, signal, Text, untracked, View } fr
 import { DataTable, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { ServiceMap, TraceModel, TraceWaterfall, type Span } from "nsh-o11y";
 import { errorMessage, tables } from "../lib/greptime";
+import { latest } from "../lib/latest";
 import { formatAgo, formatDateTime, formatDuration } from "../lib/results";
 import { getTrace, recentSpans, searchTraces, traceOperations, traceSearchSql, traceServices, TRACES_TABLE, type TraceSummary } from "../lib/traces";
 import { openInQuery, openLogs, takeIntent, toast } from "../state/app";
@@ -37,36 +38,45 @@ export function TracesPage() {
   const showDetail = signal(false);
   const showFilters = signal(false);
 
+  const beginSearch = latest();
+  const beginOpen = latest();
+  const beginMap = latest();
+  const beginDatabase = latest();
+  const beginOperations = latest();
+
   const search = async () => {
+    const current = beginSearch();
     searching.set(true);
     error.set(null);
     try {
-      results.set(
-        await searchTraces(connection(), {
-          service: service(),
-          operation: operation(),
-          minDurationMs: minMs() ? Number(minMs()) : null,
-          errorsOnly: status() === "error",
-          where: where(),
-          sinceSeconds: rangeSeconds(range()),
-          limit: 100,
-        }),
-      );
+      const found = await searchTraces(connection(), {
+        service: service(),
+        operation: operation(),
+        minDurationMs: minMs() ? Number(minMs()) : null,
+        errorsOnly: status() === "error",
+        where: where(),
+        sinceSeconds: rangeSeconds(range()),
+        limit: 100,
+      });
+      if (!current()) return;
+      results.set(found);
       searched.set(true);
       if (!openId() && results()[0]) void open(results().find((r) => r.errors) ?.traceId ?? results()[0].traceId);
     } catch (e) {
-      error.set(errorMessage(e));
+      if (current()) error.set(errorMessage(e));
     } finally {
-      searching.set(false);
+      if (current()) searching.set(false);
     }
   };
 
   const open = async (id: string) => {
+    const current = beginOpen();
     openId.set(id);
     traceLoading.set(true);
     span.set(null);
     try {
       const s = await getTrace(connection(), id);
+      if (!current()) return;
       spans.set(s);
       if (!s.length) toast("No spans for this trace id", "info", id);
       // Select the deepest failed span, as a trace view jumps to the failure.
@@ -76,19 +86,21 @@ export function TracesPage() {
       span.set(worst);
       mode.set("waterfall");
     } catch (e) {
-      error.set(errorMessage(e));
+      if (current()) error.set(errorMessage(e));
     } finally {
-      traceLoading.set(false);
+      if (current()) traceLoading.set(false);
     }
   };
 
   const showMap = async () => {
+    const current = beginMap();
     showDetail.set(true);
     mode.set("map");
     try {
-      mapTraces.set(await recentSpans(connection(), rangeSeconds(range()), 20_000));
+      const found = await recentSpans(connection(), rangeSeconds(range()), 20_000);
+      if (current()) mapTraces.set(found);
     } catch (e) {
-      error.set(errorMessage(e));
+      if (current()) error.set(errorMessage(e));
     }
   };
 
@@ -96,12 +108,16 @@ export function TracesPage() {
     dbVersion();
     const c = connection();
     untracked(() => {
+      const current = beginDatabase();
       tables(c, c.database)
         .then(async (ts) => {
+          if (!current()) return;
           const ok = ts.some((t) => t.name === TRACES_TABLE);
           available.set(ok);
           if (!ok) return;
-          services.set(await traceServices(c).catch(() => []));
+          const names = await traceServices(c).catch(() => []);
+          if (!current()) return;
+          services.set(names);
           const id = takeIntent("trace");
           if (id) {
             traceIdInput.set(id);
@@ -110,17 +126,18 @@ export function TracesPage() {
           }
           void search();
         })
-        .catch((e) => error.set(errorMessage(e)));
+        .catch((e) => current() && error.set(errorMessage(e)));
     });
   });
   effect(() => {
     const s = service();
     untracked(() => {
+      const current = beginOperations();
       operation.set(null);
       if (!s) return operations.set([]);
       traceOperations(connection(), s)
-        .then((o) => operations.set(o))
-        .catch(() => operations.set([]));
+        .then((o) => current() && operations.set(o))
+        .catch(() => current() && operations.set([]));
     });
   });
 
