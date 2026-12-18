@@ -40,7 +40,7 @@ jobs:
           programs=true
           if [[ "$GITHUB_REF_TYPE" != tag && "$GITHUB_EVENT_NAME" != workflow_dispatch ]] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             git diff --name-only "$BASE" "$GITHUB_SHA" | tee changed.txt
-            grep -qxE 'nsh\.json|nsh\.lock|src/lib/(localdb|mcpsetup)\.ts|src/state/localdb\.ts|Programs(Fixture)?\.test\.tsx|ProgramsFixture\.tsx|\.github/workflows/binary-release\.yml' changed.txt || programs=false
+            grep -qxE 'nsh\.json|nsh\.lock|src/lib/(localdb|mcpsetup)\.ts|src/state/localdb\.ts|Programs\.test\.tsx|ProgramsFixture\.tsx|\.github/workflows/binary-release\.yml' changed.txt || programs=false
           fi
           echo "programs=$programs" | tee -a "$GITHUB_OUTPUT"
 
