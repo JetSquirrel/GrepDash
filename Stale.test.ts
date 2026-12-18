@@ -48,7 +48,7 @@ function answer(q: string, db: string): unknown {
     // The two seconds of lines after the newest one a live tail knows, else the first three.
     const after = one(/to_timestamp_millis\((\d+)\)/);
     const from = after ? Number(after) : now - 60_000;
-    const lines = Array.from({ length: after ? 2 : 3 }, (_, i) => [from + (i + 1) * 1000, `${read} ${(from - now) / 1000 + 61 + i}`]);
+    const lines = Array.from({ length: after ? 2 : q.includes("just one") ? 1 : 3 }, (_, i) => [from + (i + 1) * 1000, `${read} ${(from - now) / 1000 + 61 + i}`]);
     return records([["ts", "TimestampMillisecond"], ["message", S]], lines.reverse());
   }
   return records([["a", "Int64"]], [[1]]);
@@ -191,4 +191,14 @@ test("the status is the connection picked last, not a slow check of the one befo
   await app.press("id:menu-p:b");
   await settle(app);
   expect(app.accessibility("id:status")?.label ?? "").toContain("GreptimeDB 1.3.1");
+});
+
+test("logs: a search that finds fewer lines than are shown lists them", async () => {
+  const app = await start(() => 0);
+  await app.press("id:nav-logs");
+  await app.waitFor("text:app_logs 3");
+  await app.type("id:log-search-text", "just one");
+  await app.submit("id:log-search-text");
+  await app.waitUntil(() => logLines(app).length === 1);
+  expect(logLines(app)).toEqual(["app_logs 1"]);
 });
