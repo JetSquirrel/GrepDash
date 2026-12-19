@@ -103,7 +103,7 @@ Beside `values`, `query` (SQL) and `promql` (`label_values(…)`), a variable ca
 
 ## Run
 
-Needs [NSH](https://nsh.dev/docs/getting-started) 0.10.0+ and Rust to build nsh-o11y 0.4.0. From NSH 0.9, run `nsh upgrade`.
+Needs [NSH](https://nsh.dev/docs/getting-started) 0.10.0+ and Rust to build nsh-o11y 0.4.1. From NSH 0.9, run `nsh upgrade`.
 For Web builds, run `rustup target add wasm32-unknown-unknown` and put a WebAssembly-capable `clang` and `llvm-ar` on `PATH` (Apple's `clang` has no WebAssembly target: use Homebrew's `llvm`). See the [NSH Web build requirements](https://nsh.dev/docs/web/).
 
 ```sh
