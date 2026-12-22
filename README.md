@@ -104,6 +104,7 @@ Beside `values`, `query` (SQL) and `promql` (`label_values(…)`), a variable ca
 ## Run
 
 Needs [NSH](https://nsh.dev/docs/getting-started) 0.10.0+ and Rust to build nsh-o11y 0.4.1. From NSH 0.9, run `nsh upgrade`.
+The `--target` tests need NSH 0.10.1+: their hosts do not compile on 0.10.0.
 For Web builds, run `rustup target add wasm32-unknown-unknown` and put a WebAssembly-capable `clang` and `llvm-ar` on `PATH` (Apple's `clang` has no WebAssembly target: use Homebrew's `llvm`). See the [NSH Web build requirements](https://nsh.dev/docs/web/).
 
 ```sh
@@ -153,7 +154,7 @@ they land in the real `opentelemetry_traces` schema).
 
 `mcp/server.ts` serves GreptimeDB to MCP clients such as Claude Code, Claude Desktop and editors. It is modelled on [greptimedb-mcp-server](https://github.com/GreptimeTeam/greptimedb-mcp-server) and adds GrepDash dashboards and Data Tools drafts. It talks to the same HTTP API as the app and reuses `src/lib`.
 
-**From the app.** Each release after 0.1.0 also publishes the server as a standalone program for each platform: `grepdash-mcp-<version>-<os>-<arch>.tar.gz`, listed in `SHA256SUMS`. In GrepDash, **Settings → AI assistants (MCP)** downloads the one matching the app's version and checks it against `SHA256SUMS`. It keeps the program in the app's data folder. The card then shows a `claude mcp add` command and a JSON config, ready to copy. Both point at the active connection, read-only unless you allow writes. If the connection has a user, the password is left out as `<password>`, to fill in after pasting. The programs can also be downloaded from the release page and run as `grepdash-mcp --help`.
+**From the app.** Each release from 0.2.0 on also publishes the server as a standalone program for each platform: `grepdash-mcp-<version>-<os>-<arch>.tar.gz`, listed in `SHA256SUMS`. In GrepDash, **Settings → AI assistants (MCP)** downloads the one matching the app's version and checks it against `SHA256SUMS`. It keeps the program in the app's data folder. The card then shows a `claude mcp add` command and a JSON config, ready to copy. Both point at the active connection, read-only unless you allow writes. If the connection has a user, the password is left out as `<password>`, to fill in after pasting. The programs can also be downloaded from the release page and run as `grepdash-mcp --help`.
 
 **From source.** It needs only [Bun](https://bun.sh), with no other dependencies.
 
@@ -235,7 +236,6 @@ src/lib/lib.test.ts      unit tests
 
 ## Not yet
 
-- Drag-and-drop panel layout (the grid flows panels in order)
 - PromQL autocomplete, SQL autocomplete from the schema
 - Log pipeline editor with live preview as you type
 - Branching workflows (task steps are an ordered sequence)
