@@ -103,12 +103,14 @@ export const PASSWORD_PLACEHOLDER = "<password>";
 /**
  * How an assistant starts the server for a connection. A password never leaves the app: when the
  * connection has a user, the setup carries a placeholder for the password, to fill in by hand.
+ * `draftsDir` is where GrepDash looks for the task drafts the assistant prepares.
  */
-export function invocation(binary: string, conn: Connection, opts: { allowWrite: boolean }): Invocation {
+export function invocation(binary: string, conn: Connection, opts: { allowWrite: boolean; draftsDir?: string }): Invocation {
   const args = ["--url", conn.url.trim() || "http://localhost:4000", "--database", conn.database.trim() || "public"];
   const tz = conn.timezone.trim();
   if (tz && tz !== "+00:00") args.push("--timezone", tz);
   if (opts.allowWrite) args.push("--allow-write", "true");
+  if (opts.draftsDir) args.push("--drafts-dir", opts.draftsDir);
   const env: Record<string, string> = {};
   if (conn.username.trim()) {
     env.GREPTIMEDB_USER = conn.username.trim();

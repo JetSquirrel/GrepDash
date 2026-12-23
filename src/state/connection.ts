@@ -1,5 +1,5 @@
 import { computed, signal } from "nsh";
-import { databases, errorMessage, health, type Connection } from "../lib/greptime";
+import { databases, errorMessage, GreptimeError, health, type Connection } from "../lib/greptime";
 import { latest } from "../lib/latest";
 import { load, save } from "./store";
 
@@ -86,7 +86,7 @@ export function setDatabase(db: string) {
 /** Bumped when the database changes: pages that list its tables load again. */
 export const dbVersion = signal(0);
 
-export type Status = { state: "checking" } | { state: "ok"; version: string } | { state: "error"; message: string };
+export type Status = { state: "checking" } | { state: "ok"; version: string } | { state: "error"; message: string; refused: boolean };
 export const status = signal<Status>({ state: "checking" });
 export const databaseList = signal<string[]>([]);
 
@@ -104,7 +104,25 @@ export async function checkConnection() {
     if (current()) databaseList.set(found);
   } catch (e) {
     if (!current()) return;
-    status.set({ state: "error", message: errorMessage(e) });
+    // `refused`: it answers, but not to this user. Asking again would only repeat the wrong password.
+    status.set({ state: "error", message: errorMessage(e), refused: e instanceof GreptimeError && (e.status === 401 || e.status === 403) });
     databaseList.set([]);
   }
+}
+
+/** While the server does not answer, asks again every few seconds; once it does, the open page loads again. */
+export function watchConnection(every = 3000) {
+  const look = async () => {
+    const s = status();
+    const c = connection();
+    if (s.state === "error" && !s.refused) {
+      const up = await health(c).then(() => true, () => false);
+      if (up && status() === s && connection() === c) {
+        await checkConnection();
+        dbVersion.update((n) => n + 1);
+      }
+    }
+    setTimeout(() => void look(), every);
+  };
+  setTimeout(() => void look(), every);
 }

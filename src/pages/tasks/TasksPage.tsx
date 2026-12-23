@@ -1,4 +1,4 @@
-import { computed, effect, openUrl, Scroll, signal, Text, untracked, View } from "nsh";
+import { cleanup, computed, effect, openUrl, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { importFieldCorrection } from "../../lib/importJson";
 import { allColumns, dryRunPipeline, errorMessage, getPipeline, ingestLogs, savePipeline, sql, tables, type Connection, type Records } from "../../lib/greptime";
@@ -42,6 +42,8 @@ import { ingestWithPipeline, openFlow, openInQuery, openTable, toast } from "../
 import { confirmDanger } from "../../ui/confirm";
 import { activeId, connection, dbVersion, profiles, setDatabase, useProfile } from "../../state/connection";
 import { draftFor, drafts, markDraftWritten, putDraft, resetDraft } from "../../state/drafts";
+import { deleteShared, markSharedWritten, preparedForThis, putShared, saveShared, settle, sharedDraft, sharedDrafts, useConnectionOf, watchDrafts } from "../../state/sharedDrafts";
+import { formatAgo } from "../../lib/results";
 import { Icon, type IconName } from "../../ui/icons";
 import { Badge, Button, Card, ErrorBox, TextField } from "../../ui/kit";
 import { compactWorkspace, WorkspaceSplit } from "../../ui/layout";
@@ -50,7 +52,8 @@ import { ResultTable } from "../../ui/ResultTable";
 import { StepSettings } from "./StepSettings";
 
 // Kept across page changes.
-const openTask = signal<TaskId | null>(null);
+/** The task open, with your own draft of it or, by id, one an assistant prepared. */
+const openTask = signal<{ task: TaskId; shared?: string } | null>(null);
 
 /** Tables and their columns in the current database: what the table steps choose from. */
 const schema = signal<{ connection: Connection; tables: string[]; columns: Map<string, Field[]> } | undefined>(undefined);
@@ -90,12 +93,79 @@ export function TasksPage() {
     const c = connection();
     untracked(() => void loadSchema(c));
   });
+  // Drafts an assistant prepares or changes show while the page is open.
+  cleanup(watchDrafts());
+  effect(() => {
+    const shared = openTask()?.shared;
+    if (shared === undefined || sharedDraft(shared)) return;
+    untracked(() => {
+      openTask.set(null);
+      toast("The draft was deleted", "info");
+    });
+  });
+  const open = computed(() => {
+    const o = openTask();
+    return o && (o.shared === undefined || sharedDraft(o.shared)) ? o : null;
+  });
   return (
     <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-      {openTask() ? <TaskView task={openTask()!} /> : <TaskChooser />}
+      {open() ? <TaskView task={open()!.task} shared={open()!.shared} /> : <TaskChooser />}
     </View>
   );
 }
+
+/** The tasks assistants prepared, newest first. */
+function PreparedDrafts() {
+  const remove = async (id: string, title: string) => {
+    if (!(await confirmDanger(`Delete this draft of ${title}?`, "The assistant that prepared it can't open it any more. Nothing changes in the database."))) return;
+    try {
+      await deleteShared(id);
+    } catch (e) {
+      toast("Could not delete the draft", "error", errorMessage(e));
+    }
+  };
+  const open = (d: Draft) => {
+    useConnectionOf(d);
+    openTask.set({ task: d.task, shared: d.id });
+  };
+  return (
+    <View style={{ gap: 10 }} testID="prepared-drafts">
+      <Text class="text-sm font-semibold text-foreground">Prepared by an assistant</Text>
+      <View class="overflow-hidden rounded-lg border border-border bg-card">
+        <Each of={sharedDrafts()} key={(s) => s.draft.id}>
+          {(s, i) => {
+            const d = () => s().draft;
+            const task = () => TASKS.find((t) => t.id === d().task)!;
+            const about = () => [
+              d().lastWrittenRevision === d().revision ? "already written" : "",
+              d().connection.database === connection().database ? "" : `database ${d().connection.database}`,
+              formatAgo(s().modified),
+            ];
+            return (
+              <View class={`flex-row items-center px-3 hover:bg-accent/40 ${i() ? "border-t border-border" : ""}`} style={{ gap: 8 }}>
+                <View role="button" accessibilityLabel={`Open ${task().title}`} onPress={() => open(d())} class="flex-row items-center py-2.5" style={{ flex: 1, minWidth: 0, gap: 10 }} testID={`shared-open-${d().id}`}>
+                  <Icon name={task().icon as IconName} size={16} color="primary" />
+                  <Text class="text-sm font-medium text-foreground">{task().title}</Text>
+                  <Text class="font-mono text-xs text-muted-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontSize: 10.5 }}>
+                    {compactWorkspace() ? "" : d().steps.map((x) => moduleDef(x.module).summary(x.settings as never)).filter(Boolean).join("  →  ")}
+                  </Text>
+                  <Text class="text-xs text-muted-foreground">{about().filter(Boolean).join(" · ")}</Text>
+                </View>
+                <Button icon="trash" size="sm" variant="ghost" hint="Delete this draft" onPress={() => void remove(d().id, task().title)} testID={`shared-delete-${d().id}`} />
+              </View>
+            );
+          }}
+        </Each>
+      </View>
+    </View>
+  );
+}
+
+/** The task cards fill the page's width: three, two or one beside each other. */
+const cardLines = () => {
+  const n = compactWorkspace() ? 1 : windowSize().width < 1080 ? 2 : 3;
+  return Array.from({ length: Math.ceil(TASKS.length / n) }, (_, i) => TASKS.slice(i * n, i * n + n));
+};
 
 function TaskChooser() {
   return (
@@ -104,52 +174,69 @@ function TaskChooser() {
         <Text class="text-lg font-semibold text-foreground">What do you want to do?</Text>
         <Text class="text-sm text-muted-foreground">Each task opens a working example. Adjust its steps, preview the result, then decide what to write.</Text>
       </View>
-      <View class="flex-row flex-wrap" style={{ gap: 12 }}>
-        <Each of={TASKS}>
-          {(t) => (
-            <View
-              role="button"
-              testID={`task-${t().id}`}
-              accessibilityLabel={t().title}
-              onPress={() => openTask.set(t().id)}
-              class="rounded-lg border border-border bg-card p-4 hover:border-primary hover:bg-accent/40"
-              style={{ width: compactWorkspace() ? "100%" : 300, gap: 10 }}
-            >
-              <View class="flex-row items-center" style={{ gap: 10 }}>
-                <View class="rounded-md bg-accent" style={{ width: 34, height: 34, alignItems: "center", justifyContent: "center" }}>
-                  <Icon name={t().icon as IconName} size={18} color="primary" />
-                </View>
-                <Text class="text-sm font-semibold text-foreground" style={{ flex: 1 }}>
-                  {t().title}
-                </Text>
-                {drafts()[t().id] ? <Badge label="draft" /> : null}
+      {sharedDrafts().length ? <PreparedDrafts /> : null}
+      <View style={{ gap: 10 }}>
+        {sharedDrafts().length ? <Text class="text-sm font-semibold text-foreground">Start from an example</Text> : null}
+        <View style={{ gap: 12 }}>
+          <Each of={cardLines()} key={(line) => line.map((t) => t.id).join()}>
+            {(line) => (
+              <View class="flex-row" style={{ gap: 12 }}>
+                <Each of={line()}>
+                  {(t) => (
+                    <View
+                      role="button"
+                      testID={`task-${t().id}`}
+                      accessibilityLabel={t().title}
+                      onPress={() => openTask.set({ task: t().id })}
+                      class="rounded-lg border border-border bg-card p-4 hover:border-primary hover:bg-accent/40"
+                      style={{ flex: 1, minWidth: 0, gap: 10 }}
+                    >
+                      <View class="flex-row items-center" style={{ gap: 10 }}>
+                        <View class="rounded-md bg-accent" style={{ width: 34, height: 34, alignItems: "center", justifyContent: "center" }}>
+                          <Icon name={t().icon as IconName} size={18} color="primary" />
+                        </View>
+                        <Text class="text-sm font-semibold text-foreground" style={{ flex: 1 }}>
+                          {t().title}
+                        </Text>
+                        {drafts()[t().id] ? <Badge label="draft" /> : null}
+                      </View>
+                      <Text class="text-xs text-muted-foreground" style={{ flex: 1 }}>{t().description}</Text>
+                      {t().reference ? (
+                        <View class="flex-row items-center" style={{ gap: 4 }}>
+                          <Icon name="external" size={11} />
+                          <Text class="text-xs text-muted-foreground" style={{ flex: 1, numberOfLines: 1, fontSize: 10.5 }}>{`GreptimeDB blog: ${t().reference!.title}`}</Text>
+                        </View>
+                      ) : null}
+                    </View>
+                  )}
+                </Each>
               </View>
-              <Text class="text-xs text-muted-foreground">{t().description}</Text>
-              {t().reference ? (
-                <View class="flex-row items-center" style={{ gap: 4 }}>
-                  <Icon name="external" size={11} />
-                  <Text class="text-xs text-muted-foreground" style={{ flex: 1, numberOfLines: 1, fontSize: 10.5 }}>{`GreptimeDB blog: ${t().reference!.title}`}</Text>
-                </View>
-              ) : null}
-              <Text class="font-mono text-xs text-muted-foreground" style={{ fontSize: 10.5 }}>
-                {t().modules.map((m) => moduleDef(m).title).join("  →  ")}
-              </Text>
-            </View>
-          )}
-        </Each>
+            )}
+          </Each>
+        </View>
       </View>
     </Scroll>
   );
 }
 
-function TaskView(props: { task: TaskId }) {
+function TaskView(props: { task: TaskId; shared?: string }) {
   const ref = () => ({ profile: activeId(), database: connection().database });
-  const initial = draftFor(props.task, ref());
-  const draft = computed(() => drafts()[props.task] ?? initial);
+  const shared = props.shared;
+  const initial = shared === undefined ? draftFor(props.task, ref()) : sharedDraft(shared)!.draft;
+  const entry = () => (shared === undefined ? undefined : sharedDraft(shared));
+  // A shared draft runs on the connection in use too; its file keeps the one it was prepared for.
+  const draft = computed(() => {
+    if (shared === undefined) return drafts()[props.task] ?? initial;
+    const d = entry()?.draft ?? initial;
+    return { ...d, connection: { ...d.connection, ...ref() } };
+  });
+  const put = shared === undefined ? putDraft : putShared;
+  if (shared !== undefined) cleanup(() => void saveShared(shared));
   const template = TASKS.find((t) => t.id === props.task)!;
 
-  // The draft follows the connection in use, and its settings follow the tables once they load.
-  effect(() => {
+  // Your own draft follows the connection in use, and its settings follow the tables once they load. One an
+  // assistant prepared is shown as it is: against another database, its columns would be replaced.
+  if (shared === undefined) effect(() => {
     const r = ref();
     tableList();
     columnMap();
@@ -162,10 +249,17 @@ function TaskView(props: { task: TaskId }) {
   });
 
   const selected = signal<{ id: string; module: ModuleKind } | null>({ id: draft().steps[0].id, module: draft().steps[0].module });
+  // The assistant can remove the step shown.
+  effect(() => {
+    const steps = draft().steps;
+    untracked(() => {
+      if (selected() && !steps.some((s) => s.id === selected()!.id)) selected.set({ id: steps[0].id, module: steps[0].module });
+    });
+  });
   const through = computed(() => fieldsThrough(draft(), ctx));
   const importRun = computed(() => (props.task === "import-logs" ? runImport(draft()) : null));
   const issues = computed<Issue[]>(() => [...validateDraft(draft(), ctx), ...(importRun()?.issues ?? [])]);
-  const change = (stepId: string, patch: object) => putDraft(updateStep(draft(), stepId, patch, ctx));
+  const change = (stepId: string, patch: object) => put(updateStep(draft(), stepId, patch, ctx));
   const upstreamOf = (id: string) => through()[draft().steps.findIndex((s) => s.id === id)] ?? [];
 
   // Editing the sequence: a rejected edit leaves the steps as they were and says why.
@@ -175,7 +269,7 @@ function TaskView(props: { task: TaskId }) {
   const apply = (r: EditResult, inserted?: ModuleKind) => {
     if (!r.ok) return editError.set(r.message);
     editError.set(null);
-    putDraft(r.draft);
+    put(r.draft);
     const added = inserted && r.draft.steps.find((s) => s.module === inserted);
     if (added) selected.set({ id: added.id, module: added.module });
   };
@@ -205,7 +299,7 @@ function TaskView(props: { task: TaskId }) {
           {template.title}
         </Text>
         {template.reference ? <Button icon="external" variant="ghost" size="sm" hint={`Read on the GreptimeDB blog: ${template.reference.title}`} onPress={() => void openUrl(template.reference!.url)} testID="task-reference" /> : null}
-        <Button
+        {shared !== undefined ? <Badge label="assistant's draft" testID="shared-badge" /> : <Button
           icon="refresh"
           variant="ghost"
           size="sm"
@@ -215,11 +309,28 @@ function TaskView(props: { task: TaskId }) {
             selected.set({ id: d.steps[0].id, module: d.steps[0].module });
           }}
           testID="task-reset"
-        />
+        />}
       </View>
       <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
         {`${profiles().find((p) => p.id === draft().connection.profile)?.name ?? "?"} · ${draft().connection.database} · revision ${draft().revision}`}
       </Text>
+      {entry() && !preparedForThis(entry()!.draft) ? (
+        <View class="flex-row rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5" style={{ gap: 6, alignItems: "flex-start" }} testID="shared-elsewhere">
+          <Icon name="alert" size={14} color="warning" />
+          <Text class="text-xs text-foreground" style={{ flex: 1 }}>
+            {`Prepared for database ${entry()!.draft.connection.database}${entry()!.draft.connection.url ? ` at ${entry()!.draft.connection.url}` : ""}. It runs on the connection in use: ${connection().database} at ${connection().url}.`}
+          </Text>
+        </View>
+      ) : null}
+      {entry()?.theirs ? (
+        <View class="rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5" style={{ gap: 6 }} testID="shared-conflict">
+          <Text class="text-xs text-foreground">The assistant changed this draft while you were editing it. Choose the version to keep.</Text>
+          <View class="flex-row" style={{ gap: 6 }}>
+            <Button label="Keep mine" size="sm" variant="outline" onPress={() => void settle(shared!, "mine")} testID="shared-mine" />
+            <Button label="Take the assistant's" size="sm" variant="outline" onPress={() => void settle(shared!, "theirs")} testID="shared-theirs" />
+          </View>
+        </View>
+      ) : null}
       {editError() ? (
         <View class="flex-row rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1.5" style={{ gap: 6, alignItems: "flex-start" }} testID="edit-error">
           <Icon name="alert" size={14} color="destructive" />
@@ -323,7 +434,7 @@ function TaskView(props: { task: TaskId }) {
   const run = () => {
     switch (props.task) {
       case "import-logs":
-        return <ImportRun draft={draft} issues={issues} change={change} result={importRun} />;
+        return <ImportRun written={shared === undefined ? markDraftWritten : markSharedWritten} draft={draft} issues={issues} change={change} result={importRun} />;
       case "aggregate":
         return <AggregateRun draft={draft} issues={issues} />;
       case "browse":
@@ -413,7 +524,7 @@ const blocking = (issues: Issue[]) => issues.filter((i) => i.record === undefine
 // A write can outlive its view when the user navigates away mid-request.
 const importWriting = signal(false);
 
-function ImportRun(props: { draft: () => Draft; issues: () => Issue[]; change: (stepId: string, patch: object) => void; result: () => ReturnType<typeof runImport> | null }) {
+function ImportRun(props: { written: (d: Draft) => void; draft: () => Draft; issues: () => Issue[]; change: (stepId: string, patch: object) => void; result: () => ReturnType<typeof runImport> | null }) {
   const preview = signal<(Preview & { draftId: string }) | null>(null);
   const previewing = signal(false);
   const error = signal<string | null>(null);
@@ -467,7 +578,7 @@ function ImportRun(props: { draft: () => Draft; issues: () => Issue[]; change: (
       const existing = await getPipeline(c, name).catch(() => null);
       if (existing?.content !== yaml) await savePipeline(c, name, yaml);
       const rows = await ingestLogs(c, table, name, importBody(d), "application/x-ndjson");
-      markDraftWritten(d);
+      props.written(d);
       done.set({ rows, table, pipeline: name, destination: d.connection });
       toast("Records written", "success", `${rows} rows to ${table}`);
     } catch (e) {

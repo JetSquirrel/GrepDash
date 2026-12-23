@@ -1,9 +1,12 @@
 import { Text, View, windowSize } from "nsh";
+import { TitleBar } from "nsh/base";
+import { titleBar } from "nsh/desktop";
 import type { Ref } from "../lib/interface";
 import { prefs, setPrefs, type Page } from "../state/app";
 import { activeRef, dashboardTitle, navSections, openRef } from "../state/interface";
 import { Icon, Logo, type IconName } from "../ui/icons";
 import { WithHint } from "../ui/kit";
+import { phoneLayout } from "../ui/layout";
 import { PopMenu } from "../ui/PopMenu";
 
 interface NavItem {
@@ -53,19 +56,22 @@ function Item(props: { item: NavItem; collapsed: boolean }) {
   return props.collapsed ? <WithHint hint={props.item.label}>{row}</WithHint> : row;
 }
 
+const forcedCollapsed = () => windowSize().width < 1024;
+const collapsed = () => forcedCollapsed() || prefs().sidebarCollapsed;
+export const sidebarWidth = () => (phoneLayout() ? 0 : collapsed() ? Math.max(56, titleBar().left) : 216);
+
 export function Sidebar() {
-  const forcedCollapsed = () => windowSize().width < 1024;
-  const collapsed = () => forcedCollapsed() || prefs().sidebarCollapsed;
   return (
-    <View class="border-r border-sidebar-border bg-sidebar" style={{ width: collapsed() ? 56 : 216, paddingVertical: 12, paddingHorizontal: 8, gap: 4 }} testID="sidebar">
-      <View class="flex-row items-center" style={{ gap: 10, height: 36, paddingHorizontal: collapsed() ? 6 : 6, marginBottom: 8 }}>
-        <Logo size={26} />
+    <View class="border-r border-sidebar-border bg-sidebar" style={{ width: sidebarWidth(), paddingBottom: 12, paddingHorizontal: 8, gap: 4 }} testID="sidebar">
+      {/* The window's title bar goes on here from the page's: on macOS its buttons stand before the name, and leave no room for the logo in a collapsed sidebar. */}
+      <TitleBar class="flex-row items-center" style={{ gap: 9, height: 52, marginHorizontal: -8, paddingLeft: titleBar().left ? titleBar().left + 6 : 14, paddingRight: 6 }}>
+        {collapsed() && titleBar().left ? null : <Logo size={titleBar().left ? 22 : 26} />}
         {collapsed() ? null : (
-          <Text class="text-sm font-semibold text-foreground" style={{ flex: 1 }}>
+          <Text class="text-sm font-semibold text-foreground" style={{ flex: 1, numberOfLines: 1 }}>
             GrepDash
           </Text>
         )}
-      </View>
+      </TitleBar>
       <Each of={navSections()}>
         {(s) => (
           <View style={{ gap: 2, marginBottom: 10 }}>

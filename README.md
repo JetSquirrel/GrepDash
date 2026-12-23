@@ -11,7 +11,7 @@ does for day-to-day work, over the same HTTP API.
 
 | Page | What it does |
 |------|--------------|
-| **Dashboards** | Dashboards as HCL code: rows of panels (time series, stat, table, logs, bar, text) over PromQL, SQL or a **query builder** (no SQL), variables (including databases, tables, columns and column values), Grafana-style macros and the GreptimeDB Grafana datasource's. Edit in **Graph** view (drag a panel by its header to move it, even into another row, drag its corner to resize it, remove it, undo) or **Code** view (the HCL, problems listed by line). Graph edits rewrite only the changed lines of the HCL, so its comments and layout stay. **Add panel** templates; **import Grafana dashboard JSON** |
+| **Dashboards** | Dashboards as HCL code: rows of panels (time series, stat, table, logs, bar, text) over PromQL, SQL or a **query builder** (no SQL), variables (including databases, tables, columns and column values), Grafana-style macros and the GreptimeDB Grafana datasource's. On a computer, panels move and resize right on an open dashboard: drag a header to move one, even into another row, or an edge or the corner to resize it. The others make room as you drag, letting go saves, and **Undo** takes it back. **Edit** also adds and removes panels in **Graph** view, and has a **Code** view (the HCL, problems listed by line). Layout changes rewrite only the changed lines of the HCL, so its comments and layout stay. **Add panel** templates; **import Grafana dashboard JSON** |
 | **Metrics** | PromQL range queries, metric explorer (metric-engine names **and** every table with numeric fields, as `table{__field__="f"}`), label browser that adds matchers, time range, step, auto refresh, per-series last / min / max / mean |
 | **Logs** | Any table read as logs (time, level, message, service, trace columns found by name), message search, SQL `WHERE`, live tail, level toggles and volume histogram, line details, jump to the trace |
 | **Traces** | Search `opentelemetry_traces` by service, operation, duration, status and span attributes; waterfall with critical path, span attributes and events; service map; jump to the trace's logs |
@@ -103,7 +103,7 @@ Beside `values`, `query` (SQL) and `promql` (`label_values(…)`), a variable ca
 
 ## Your own interface
 
-What the sidebar lists, the page GrepDash opens on, and its colors are one HCL file, edited in **Settings → Interface**:
+What the sidebar lists, the page GrepDash opens on, and its colors are one HCL file, edited in **Settings → Interface → Customize**:
 
 ```hcl
 interface {
@@ -215,7 +215,13 @@ Prompts: `explore_database`, `investigate_logs`, `build_dashboard`, `import_logs
 - **Audit log:** each tool call is logged to stderr. Turn this off with `--audit-enabled false`.
 - **HTTP transport:** `--transport http` serves stateless Streamable HTTP at `/mcp` on `127.0.0.1:8080`. Browser requests are refused unless their Origin is in `--allowed-origins`.
 
-**Drafts.** Drafts are files in `~/.grepdash/drafts` (set with `--drafts-dir`). They use the same JSON format and module rules as the **Start a task** page. Each save names the revision it was read at, and a save from an older revision is refused. A malformed timestamp in the sample is reported with its record and field. The GrepDash app does not open these files yet.
+**Drafts.** A draft is one JSON file, in the format and with the module rules of the **Start a task** page. An assistant set up from **Settings → AI assistants (MCP)** keeps them in the app's data folder (`--drafts-dir`), and GrepDash lists them in **Start a task** under **Prepared by an assistant**, within a second or two:
+- **You run it.** Open a draft to check its steps, change them and preview the result. Nothing is written until you press the task's own button. An assistant started with `--allow-write true` can also apply import and aggregation drafts itself.
+- **Edits go both ways.** Each save names the revision it was read at, and a save from an older revision is refused. If both sides changed a draft, GrepDash asks which version to keep.
+- **The right server.** A draft names the server and database it was prepared for, without credentials. Opening it switches to that connection, or says that GrepDash has none for it.
+- **Written once.** An imported revision is marked as written, so neither side imports the same records again.
+
+Without `--drafts-dir`, as when the server runs from source, drafts are in `~/.grepdash/drafts`, where the app does not look. Assistants set up before GrepDash listed drafts need the setup from Settings again. A malformed timestamp in the sample is reported with its record and field.
 
 Run the tests with `bun test ./mcp`. They use a stubbed GreptimeDB.
 
@@ -261,4 +267,3 @@ src/lib/lib.test.ts      unit tests
 - PromQL autocomplete, SQL autocomplete from the schema
 - Log pipeline editor with live preview as you type
 - Branching workflows (task steps are an ordered sequence)
-- Opening MCP drafts in the app (the server keeps them as files the app does not read yet)

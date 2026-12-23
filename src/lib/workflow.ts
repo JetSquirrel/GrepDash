@@ -69,6 +69,8 @@ export type Step<K extends ModuleKind = ModuleKind> = { [P in K]: { id: string; 
 export interface ConnectionRef {
   profile: string;
   database: string;
+  /** The server's address, in a draft an assistant made: it does not know GrepDash's profiles. */
+  url?: string;
 }
 
 export interface Draft {

@@ -1,4 +1,6 @@
 import { colorScheme, Text, View } from "nsh";
+import { TitleBar } from "nsh/base";
+import { titleBar } from "nsh/desktop";
 import { PopMenu } from "../ui/PopMenu";
 
 import { page, setPrefs } from "../state/app";
@@ -6,7 +8,7 @@ import { activeProfile, checkConnection, connection, databaseList, profiles, set
 import { Icon, Logo } from "../ui/icons";
 import { Button, StatusDot, WithHint } from "../ui/kit";
 import { activeRef } from "../state/interface";
-import { refLabel } from "./Sidebar";
+import { refLabel, sidebarWidth } from "./Sidebar";
 import { phoneLayout } from "../ui/layout";
 
 function Chip(props: { icon: "database" | "server"; label: string; detail?: string; testID: string }) {
@@ -36,8 +38,10 @@ export function TopBar() {
     const s = status();
     return s.state === "error" ? s.message : s.state === "ok" ? `GreptimeDB ${s.version} at ${connection().url}` : `Connecting to ${connection().url}`;
   };
+  // The window's own buttons are in this bar's ends: at the right on Windows and Linux, at the left on macOS past a collapsed sidebar.
+  const edge = () => (phoneLayout() ? 10 : 16);
   return (
-    <View class="flex-row items-center border-b border-border bg-background" style={{ height: 52, paddingHorizontal: phoneLayout() ? 10 : 16, gap: phoneLayout() ? 5 : 10 }} testID="topbar">
+    <TitleBar class="flex-row items-center border-b border-border bg-background" style={{ height: 52, paddingLeft: Math.max(edge(), titleBar().left - sidebarWidth() + 10), paddingRight: titleBar().right + edge(), gap: phoneLayout() ? 5 : 10 }} testID="topbar">
       {phoneLayout() ? <Logo size={22} /> : null}
       <Text class="text-base font-semibold text-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1 }} testID="page-title">
         {refLabel(activeRef())}
@@ -88,6 +92,6 @@ export function TopBar() {
         testID="scheme"
         onPress={() => setPrefs({ theme: colorScheme() === "dark" ? "light" : "dark" })}
       />
-    </View>
+    </TitleBar>
   );
 }

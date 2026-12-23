@@ -1,14 +1,15 @@
-import { AnimatedValue, Clipboard, cleanup, computed, effect, Picker, Scroll, signal, Text, untracked, View } from "nsh";
+import { AnimatedValue, Clipboard, cleanup, computed, effect, Picker, Scroll, signal, Text, untracked, View, type PanEvent, type ScrollRef, type ViewRef } from "nsh";
+import process from "process";
 import { PopMenu } from "../../ui/PopMenu";
 import { Editor, type EditorRef } from "nsh/base";
 import { createChartSync } from "nsh-o11y";
-import { ALL, BUILDER_TEMPLATE, dashboardToHcl, PANEL_TEMPLATES, PANEL_TYPES, parseDashboard, variableSql, type Dashboard, type Panel, type PanelType, type QueryContext, type Variable } from "../../lib/dashboard";
-import { dropAt, movePanel, removePanel, resizePanel, stepDrop, type Drop, type PanelRect, type Rect, type RowRect } from "../../lib/layoutEdit";
+import { ALL, BUILDER_TEMPLATE, dashboardToHcl, PANEL_TEMPLATES, PANEL_TYPES, parseDashboard, variableSql, type Dashboard, type Panel, type PanelType, type QueryContext, type Row, type Variable } from "../../lib/dashboard";
+import { draggedSize, dropAt, movedRows, movePanel, place, rectsOf, removePanel, resizedRows, resizePanel, stepDrop, type Drop, type Place, type Rect } from "../../lib/layoutEdit";
 import { importGrafana } from "../../lib/grafana";
 import { errorMessage, promLabelValues, sqlRows } from "../../lib/greptime";
 import { formatAgo } from "../../lib/results";
 import { toast } from "../../state/app";
-import { connection } from "../../state/connection";
+import { connection, dbVersion } from "../../state/connection";
 import { createFolder, currentFolder, dashboardMode as mode, folders, dashboards, deleteDashboard, saveDashboard, summary } from "../../state/dashboards";
 import { confirmDanger } from "../../ui/confirm";
 import { Icon } from "../../ui/icons";
@@ -32,8 +33,6 @@ const NEW_DASHBOARD = `dashboard "new-dashboard" {
   }
 }
 `;
-
-const UNIT_LINE = 30;
 
 /** "label_values(metric, label)" or "label_values(label)". */
 function labelValuesArgs(q: string): { metric: string; label: string } | null {
@@ -68,12 +67,26 @@ function MultiVariable(props: { variable: Variable; choices: string[]; value: st
   </PopMenu>;
 }
 
-/** What the layout editor does with a panel dragged, resized or removed on the drawn dashboard. */
+/** What a panel dragged, resized or removed on the drawn dashboard does; without `remove`, the dashboard is being read, and the handles show under the pointer. */
 export interface LayoutEditing {
   move(id: string, to: Drop): void;
   resize(id: string, width: number, height: number): void;
-  remove(id: string): void;
+  remove?(id: string): void;
 }
+
+/** By what a panel is held: its header moves it, an edge or the corner resizes it. */
+type Hold = "move" | "right" | "bottom" | "corner";
+const EDGES = [
+  { hold: "right", cursor: "ew-resize", style: { top: 40, right: 0, bottom: 16, width: 8 } },
+  { hold: "bottom", cursor: "ns-resize", style: { left: 12, right: 16, bottom: 0, height: 8 } },
+] as const;
+/** The panels that give way slide to their place, and the one let go of to its own. */
+const GLIDE = { type: "easeOut", duration: 180 } as const;
+const GLIDE_BACK = { duration: 180, easing: "easeOut" } as const;
+/** The space under the last row. */
+const BOTTOM = 16;
+// A finger on a header scrolls the page; dragging panels while reading takes a pointer.
+const POINTER = !["ios", "android"].includes(process.platform);
 
 /** A view whose place on screen can be read (NSH's view ref). */
 interface Measurable {
@@ -117,6 +130,7 @@ function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; c
     const d = untracked(() => props.dashboard);
     const request = ++generation;
     connection();
+    dbVersion();
     untracked(async () => {
       const to = Date.now();
       const from = to - rangeSeconds(range()) * 1000;
@@ -154,6 +168,7 @@ function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; c
 
   const ctx = computed<QueryContext | null>(() => {
     tick();
+    dbVersion();
     const vals = values();
     // The variables, not the whole dashboard: a layout edit keeps the context, and the panels' data.
     variablesKey();
@@ -163,43 +178,181 @@ function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; c
     return { from: to - seconds * 1000, to, step: stepFor(seconds, 240), vars: vals };
   });
 
-  // The layout editor: a panel follows the pointer while dragged and lands where it is dropped.
-  const frames = new Map<string, Measurable>();
-  const headers = new Map<string, Measurable>();
-  const dragging = signal<string | null>(null);
-  const resizing = signal<string | null>(null);
+  // Where the panels stand: `base` as the dashboard says, `placed` with the drag going on applied.
+  const preview = signal<Row[] | null>(null);
+  const spanOf = (p: Panel) => (phoneLayout() ? (p.type === "stat" ? 12 : 24) : p.width);
+  const isCollapsed = (row: string) => !!collapsed()[row];
+  const base = computed(() => place(props.dashboard.rows, isCollapsed, spanOf));
+  const placed = computed(() => (preview() ? place(preview()!, isCollapsed, spanOf) : base()));
+  const items = computed(() =>
+    props.dashboard.rows.flatMap((row) => [
+      ...(row.title ? [{ key: `row:${row.title}`, row, panel: null }] : []),
+      ...(collapsed()[row.title] ? [] : row.panels.map((panel) => ({ key: panelKey(panel), row, panel }))),
+    ]),
+  );
+
+  // A drag: the panel follows the pointer, and the others make room where it would land. Letting go writes that.
+  let canvas: ViewRef | undefined;
+  let scroller: ScrollRef | undefined;
+  let scrolled = 0;
+  const held = signal<{ id: string; hold: Hold } | null>(null);
+  const moving = () => (held()?.hold === "move" ? held()!.id : null);
+  const over = signal<string | null>(null);
   const dx = new AnimatedValue(0);
   const dy = new AnimatedValue(0);
-  const rx = new AnimatedValue(0);
-  const ry = new AnimatedValue(0);
-  // Every panel and row header, measured at once: one round trip to the host instead of one per view.
-  const measureLayout = async (): Promise<{ panels: PanelRect[]; rows: RowRect[] }> => {
-    const dashRows = props.dashboard.rows;
-    const all = dashRows.flatMap((row) => row.panels.map((p) => ({ id: p.id, row: row.title })));
-    const [panelRects, rowRects] = await Promise.all([
-      Promise.all(all.map((p) => rectOf(frames.get(p.id)))),
-      Promise.all(dashRows.map((row) => (row.title ? rectOf(headers.get(row.title)) : Promise.resolve(null)))),
-    ]);
-    const panels = all.flatMap((p, i) => (panelRects[i] ? [{ ...panelRects[i]!, ...p }] : []));
-    const rows = dashRows.flatMap((row, i) => (rowRects[i] ? [{ ...rowRects[i]!, title: row.title }] : []));
-    return { panels, rows };
+  let drag: { ready: Promise<void>; change: Drop | { width: number; height: number } | null; carry: (x: number, y: number) => void } | null = null;
+
+  const begin = (id: string, hold: Hold, origin: { x: number; y: number }) => {
+    const from = base();
+    const at = from.panels.get(id)!;
+    const rows = props.dashboard.rows;
+    const startScroll = scrolled;
+    let area = null as Rect | null;
+    let view = null as Rect | null;
+    const show = (change: NonNullable<typeof drag>["change"], next: Row[] | null) => {
+      if (JSON.stringify(change) === JSON.stringify(mine.change)) return;
+      mine.change = change;
+      canvas?.animateLayout(GLIDE);
+      preview.set(next);
+    };
+    const mine: NonNullable<typeof drag> = {
+      change: null,
+      ready: Promise.all([rectOf(canvas), rectOf(scroller)]).then(([a, v]) => {
+        area = a;
+        view = v;
+      }),
+      /** The pointer is (x, y) from where it went down, on screen. */
+      carry(x, y) {
+        if (!area) return;
+        const down = y + scrolled - startScroll;
+        if (hold === "move") {
+          const { panels, rows: headers } = rectsOf(from, area.width);
+          const to = dropAt(panels, headers, id, origin.x - area.x + x, origin.y - area.y + down);
+          show(to, to && movedRows(rows, id, to));
+        } else {
+          const size = draggedSize(at, area.width, hold === "bottom" ? 0 : x, hold === "right" ? 0 : down);
+          show(size, resizedRows(rows, id, size));
+        }
+      },
+    };
+    drag = mine;
+    held.set({ id, hold });
+    void (async () => {
+      await mine.ready;
+      while (drag === mine) {
+        const offset = scrolled - startScroll;
+        const [x, y] = await Promise.all([dx.getValue(), dy.getValue()]);
+        if (drag !== mine) return;
+        mine.carry(x, y - offset);
+        // Held near the top or the bottom, the dashboard scrolls that way.
+        const pointer = origin.y + y - offset;
+        const pull = !view ? 0 : pointer < view.y + 40 ? -14 : pointer > view.y + view.height - 40 ? 14 : 0;
+        const end = view ? Math.max(0, placed().height + BOTTOM - view.height) : 0;
+        const to = Math.max(0, Math.min(end, scrolled + pull));
+        if (pull && to !== scrolled) scroller?.scrollTo({ y: to, animated: false });
+        // The panel stays under the pointer as the dashboard scrolls below it.
+        dy.setOffset(scrolled - startScroll);
+        await new Promise((next) => setTimeout(next, 30));
+      }
+    })();
   };
-  // Measured when the drag starts, before the dragged panel moves, so the drop needn't wait for it.
-  let layoutAtStart: Promise<{ panels: PanelRect[]; rows: RowRect[] }> | null = null;
-  const drop = async (id: string, x: number, y: number) => {
-    const { panels, rows } = await (layoutAtStart ?? measureLayout());
-    const to = dropAt(panels, rows, id, x, y);
-    if (to) props.edit?.move(id, to);
+  const letGo = async (id: string, hold: Hold, e: { cancelled: boolean; translation: { x: number; y: number } }) => {
+    const mine = drag;
+    if (!mine) return;
+    await mine.ready;
+    if (drag !== mine) return;
+    if (!e.cancelled) mine.carry(e.translation.x, e.translation.y);
+    drag = null;
+    const change = e.cancelled ? null : mine.change;
+    canvas?.animateLayout(GLIDE);
+    if (change && "width" in change) props.edit?.resize(id, change.width, change.height);
+    else if (change) props.edit?.move(id, change);
+    preview.set(null);
+    dy.flattenOffset();
+    if (hold === "move") await Promise.all([dx.timing(0, GLIDE_BACK), dy.timing(0, GLIDE_BACK)]);
+    if (drag) return;
+    held.set(null);
+    dx.set(0);
+    dy.set(0);
   };
-  const resize = async (p: Panel, by: { x: number; y: number }) => {
-    const r = await rectOf(frames.get(p.id));
-    if (!r) return;
-    const column = r.width / p.width;
-    props.edit?.resize(p.id, Math.round((r.width + by.x) / column), Math.round((r.height - 10 + by.y) / UNIT_LINE));
-  };
+  cleanup(() => (drag = null));
   const step = (id: string, dir: -1 | 1) => {
     const to = stepDrop(props.dashboard, id, dir);
     if (to) props.edit?.move(id, to);
+  };
+
+  const box = (p: Place) => ({ left: `${(p.col / 24) * 100}%` as const, width: `${(p.span / 24) * 100}%` as const, top: p.y, height: p.height });
+
+  const header = (row: () => Row) => (
+    <View
+      role="button"
+      accessibilityLabel={`Row ${row().title}`}
+      accessibilityState={{ expanded: !isCollapsed(row().title) }}
+      onPress={() => collapsed.set({ ...collapsed(), [row().title]: !isCollapsed(row().title) })}
+      class="flex-row items-center"
+      style={{ position: "absolute", left: 0, right: 0, top: (placed().headers.get(row().title)?.y ?? 0) + 4, gap: 6, height: 30, paddingHorizontal: 5 }}
+      testID={`row-${row().title}`}
+    >
+      <Icon name={isCollapsed(row().title) ? "chevronRight" : "chevronDown"} size={14} />
+      <Text class="text-sm font-medium text-foreground">{row().title}</Text>
+      {isCollapsed(row().title) ? <Text class="text-xs text-muted-foreground">{`${row().panels.length} panels`}</Text> : null}
+    </View>
+  );
+
+  const frame = (p: () => Panel) => {
+    const lifted = () => moving() === p().id;
+    const sized = () => held()?.id === p().id && !lifted();
+    // The lifted panel stays in its place and is carried from there. The last place stands in for one just gone.
+    let last: Place = { row: "", col: 0, span: 24, y: 0, height: 0 };
+    const at = computed(() => (last = (lifted() ? base() : placed()).panels.get(p().id) ?? last));
+    const editing = () => !!props.edit?.remove;
+    const shown = () => editing() || (over() === p().id && !held()) || held()?.id === p().id;
+    const name = () => p().title || p().id;
+    const grab = (hold: Hold) => ({
+      pan: { x: dx, y: dy },
+      onPanStart: (e: PanEvent) => begin(p().id, hold, e.origin),
+      onPanEnd: (e: PanEvent) => void letGo(p().id, hold, e),
+    });
+    return (
+      <View
+        testID={`frame-${p().id}`}
+        onMouseEnter={() => over.set(p().id)}
+        onMouseLeave={() => over() === p().id && over.set(null)}
+        style={{ position: "absolute", padding: 5, ...box(at()), ...(lifted() ? { transform: [{ translateX: dx }, { translateY: dy }], zIndex: 20, opacity: 0.85 } : {}) }}
+      >
+        <PanelView panel={p()} ctx={ctx} conn={connection} tick={tick} sync={sync} />
+        {props.edit ? (
+          <View
+            testID={`drag-${p().id}`}
+            role="button"
+            accessibilityLabel={`Move ${name()}`}
+            accessibilityHint="Drag to move; Alt+Left and Alt+Right move it one place"
+            accessibilityActions={[{ name: "moveEarlier", label: "Move earlier" }, { name: "moveLater", label: "Move later" }]}
+            onAccessibilityAction={(e) => step(p().id, e.actionName === "moveEarlier" ? -1 : 1)}
+            onKeyDown={(e) => {
+              if (!e.modifiers.alt) return;
+              if (e.key === "ArrowLeft" || e.key === "ArrowUp") step(p().id, -1);
+              if (e.key === "ArrowRight" || e.key === "ArrowDown") step(p().id, 1);
+            }}
+            {...grab("move")}
+            class={`absolute flex-row items-center rounded-t-lg ${editing() ? (lifted() ? "bg-accent" : "hover:bg-accent/70") : ""}`}
+            // While reading, the panel's description keeps its place at the right.
+            style={{ top: 5, left: 5, right: !editing() && p().description ? 32 : 5, height: 30, paddingHorizontal: 6, gap: 4, justifyContent: "flex-end", cursor: lifted() ? "grabbing" : "grab" }}
+          >
+            {shown() ? <Icon name="grip" size={14} color="muted-foreground" /> : null}
+            {editing() ? <Button icon="x" size="sm" variant="ghost" hint={`Remove ${name()}`} onPress={() => props.edit?.remove?.(p().id)} testID={`remove-${p().id}`} /> : null}
+          </View>
+        ) : null}
+        {props.edit && !phoneLayout() ? (
+          <Each of={EDGES}>{(edge) => <View testID={`resize-${edge().hold}-${p().id}`} {...grab(edge().hold)} style={{ position: "absolute", cursor: edge().cursor, ...edge().style }} />}</Each>
+        ) : null}
+        {props.edit && !phoneLayout() ? (
+          <View testID={`resize-${p().id}`} accessibilityLabel={`Resize ${name()}`} {...grab("corner")} style={{ position: "absolute", right: 0, bottom: 0, width: 20, height: 20, cursor: "nwse-resize" }}>
+            <View class={`absolute rounded-br-lg border-b-2 border-r-2 ${sized() ? "border-primary" : "border-muted-foreground/50"}`} style={{ right: 7, bottom: 7, width: 10, height: 10, opacity: shown() ? 1 : 0 }} />
+          </View>
+        ) : null}
+      </View>
+    );
   };
 
   return (
@@ -233,114 +386,17 @@ function DashboardView(props: { dashboard: Dashboard; actions?: () => unknown; c
         <Button icon="refresh" variant="ghost" hint="Refresh now" onPress={() => tick.update((n) => n + 1)} testID="dash-reload" />
         {(props.actions?.() as never) ?? null}
       </View>
-      <Scroll style={{ flex: 1 }} contentStyle={{ paddingHorizontal: 11, paddingBottom: 16 }}>
-        <Each of={props.dashboard.rows} key={(r) => r.title}>
-          {(row) => {
-            // Booleans, not the row: a layout edit gives the row a new object, and reading it in these
-            // conditions would draw its panels again (and load their data again).
-            const titled = computed(() => !!row().title);
-            const open = computed(() => !collapsed()[row().title]);
-            return (
-            <View>
-              {titled() ? (
-                <View
-                  ref={(r) => headers.set(row().title, r as unknown as Measurable)}
-                  role="button"
-                  accessibilityLabel={`Row ${row().title}`}
-                  accessibilityState={{ expanded: !collapsed()[row().title] }}
-                  onPress={() => collapsed.set({ ...collapsed(), [row().title]: !collapsed()[row().title] })}
-                  class="flex-row items-center"
-                  style={{ gap: 6, height: 30, paddingHorizontal: 5, marginTop: 4 }}
-                  testID={`row-${row().title}`}
-                >
-                  <Icon name={collapsed()[row().title] ? "chevronRight" : "chevronDown"} size={14} />
-                  <Text class="text-sm font-medium text-foreground">{row().title}</Text>
-                  {collapsed()[row().title] ? <Text class="text-xs text-muted-foreground">{`${row().panels.length} panels`}</Text> : null}
-                </View>
-              ) : null}
-              {open() ? (
-                <View class="flex-row flex-wrap">
-                  <Each of={row().panels} key={panelKey}>
-                    {(p) => (
-                      <View
-                        ref={(r) => frames.set(p().id, r as unknown as Measurable)}
-                        testID={props.edit ? `frame-${p().id}` : undefined}
-                        style={{
-                          width: phoneLayout() ? (p().type === "stat" ? "50%" : "100%") : `${(p().width / 24) * 100}%`,
-                          height: p().height * UNIT_LINE + 10,
-                          padding: 5,
-                          ...(dragging() === p().id ? { transform: [{ translateX: dx }, { translateY: dy }], zIndex: 20, opacity: 0.85 } : {}),
-                        }}
-                      >
-                        <PanelView panel={p()} ctx={ctx} conn={connection} tick={tick} sync={sync} />
-                        {props.edit ? (
-                          <View
-                            testID={`drag-${p().id}`}
-                            role="button"
-                            accessibilityLabel={`Move ${p().title || p().id}`}
-                            accessibilityHint="Drag to move; Alt+Left and Alt+Right move it one place"
-                            accessibilityActions={[{ name: "moveEarlier", label: "Move earlier" }, { name: "moveLater", label: "Move later" }]}
-                            onAccessibilityAction={(e) => step(p().id, e.actionName === "moveEarlier" ? -1 : 1)}
-                            onKeyDown={(e) => {
-                              if (!e.modifiers.alt) return;
-                              if (e.key === "ArrowLeft" || e.key === "ArrowUp") step(p().id, -1);
-                              if (e.key === "ArrowRight" || e.key === "ArrowDown") step(p().id, 1);
-                            }}
-                            pan={{ x: dx, y: dy }}
-                            onPanStart={() => {
-                              layoutAtStart = measureLayout();
-                              dragging.set(p().id);
-                            }}
-                            onPanEnd={(e) => {
-                              const id = p().id;
-                              void (e.cancelled ? Promise.resolve() : drop(id, e.origin.x + e.translation.x, e.origin.y + e.translation.y)).finally(() => {
-                                layoutAtStart = null;
-                                dragging.set(null);
-                                dx.set(0);
-                                dy.set(0);
-                              });
-                            }}
-                            class={`absolute flex-row items-center rounded-t-lg ${dragging() === p().id ? "bg-accent" : "hover:bg-accent/70"}`}
-                            style={{ top: 5, left: 5, right: 5, height: 30, paddingHorizontal: 6, gap: 4, justifyContent: "flex-end", cursor: "grab" }}
-                          >
-                            <Icon name="grip" size={14} color="muted-foreground" />
-                            <Button icon="x" size="sm" variant="ghost" hint={`Remove ${p().title || p().id}`} onPress={() => props.edit?.remove(p().id)} testID={`remove-${p().id}`} />
-                          </View>
-                        ) : null}
-                        {props.edit && !phoneLayout() ? (
-                          <View
-                            testID={`resize-${p().id}`}
-                            accessibilityLabel={`Resize ${p().title || p().id}`}
-                            pan={{ x: rx, y: ry }}
-                            onPanStart={() => resizing.set(p().id)}
-                            onPanEnd={(e) => {
-                              const panel = p();
-                              void (e.cancelled ? Promise.resolve() : resize(panel, e.translation)).finally(() => {
-                                resizing.set(null);
-                                rx.set(0);
-                                ry.set(0);
-                              });
-                            }}
-                            class={`absolute rounded-br-lg border-b-2 border-r-2 ${resizing() === p().id ? "border-primary" : "border-muted-foreground/50 hover:border-primary"}`}
-                            style={{
-                              right: 7,
-                              bottom: 7,
-                              width: 14,
-                              height: 14,
-                              cursor: "nwse-resize",
-                              ...(resizing() === p().id ? { transform: [{ translateX: rx }, { translateY: ry }] } : {}),
-                            }}
-                          />
-                        ) : null}
-                      </View>
-                    )}
-                  </Each>
-                </View>
-              ) : null}
+      <Scroll ref={(r) => (scroller = r)} onScroll={(e) => (scrolled = e.offset.y)} style={{ flex: 1 }} contentStyle={{ paddingHorizontal: 11, paddingBottom: BOTTOM }}>
+        <View ref={(r) => (canvas = r)} style={{ height: placed().height }}>
+          <Each of={items()} key={(i) => i.key}>
+            {(item) => (untracked(() => !item().panel) ? header(() => item().row) : frame(() => item().panel!))}
+          </Each>
+          {moving() && placed().panels.has(moving()!) ? (
+            <View testID="drop-place" style={{ position: "absolute", padding: 5, zIndex: 10, pointerEvents: "none", ...box(placed().panels.get(moving()!)!) }}>
+              <View class="rounded-lg border-2 border-dashed border-primary bg-primary/10" style={{ flex: 1 }} />
             </View>
-            );
-          }}
-        </Each>
+          ) : null}
+        </View>
       </Scroll>
     </View>
   );
@@ -635,69 +691,91 @@ function ImportView() {
   );
 }
 
-export function DashboardsPage() {
-  const viewing = () => {
-    const m = mode();
-    if (m.kind !== "view") return null;
-    const d = dashboards().find((x) => x.key === m.key);
-    if (!d) return null;
-    const r = parseDashboard(d.hcl);
-    return { key: m.key, r };
+/** A saved dashboard. Its panels are dragged and resized right here, each change saved, with Undo while it is open. */
+function SavedView(props: { key_: string }) {
+  const saved = computed(() => dashboards().find((d) => d.key === props.key_));
+  const parsed = computed(() => (saved() ? parseDashboard(saved()!.hcl) : null));
+  // Booleans, not the dashboard: each saved layout reads as a new one, and the panels must stay drawn.
+  const reads = computed(() => !!parsed()?.dashboard);
+  const editable = computed(() => POINTER && !phoneLayout() && !parsed()?.errors.length);
+  const history = signal<string[]>([]);
+  const write = (hcl: string | null) => {
+    if (hcl === null || hcl === saved()!.hcl) return;
+    history.update((h) => [...h, saved()!.hcl]);
+    saveDashboard(props.key_, hcl);
   };
-
-  const remove = async (key: string) => {
-    const s = summary(dashboards().find((d) => d.key === key)!);
-    if (!(await confirmDanger(`Delete ${s.title}?`, "The dashboard is removed from this device. Copy its HCL first to keep it."))) return;
-    deleteDashboard(key);
+  const undo = () => {
+    const previous = history().at(-1);
+    if (previous === undefined) return;
+    history.update((h) => h.slice(0, -1));
+    saveDashboard(props.key_, previous);
+  };
+  const layout: LayoutEditing = {
+    move: (id, to) => write(movePanel(saved()!.hcl, id, to)),
+    resize: (id, width, height) => write(resizePanel(saved()!.hcl, id, width, height)),
+  };
+  const remove = async () => {
+    if (!(await confirmDanger(`Delete ${summary(saved()!).title}?`, "The dashboard is removed from this device. Copy its HCL first to keep it."))) return;
+    // The list first: nothing here draws a dashboard that is gone.
     mode.set({ kind: "list" });
+    deleteDashboard(props.key_);
   };
-
-  const body = () => {
-    const m = mode();
-    if (m.kind === "list") return <ListView />;
-    if (m.kind === "import") return <ImportView />;
-    if (m.kind === "edit") return <EditView key_={m.key} notes={m.notes} />;
-    const v = viewing();
-    if (!v) return <ListView />;
-    if (!v.r.dashboard)
-      return (
+  const more = (id: string) => {
+    const { hcl } = saved()!;
+    if (id === "copy") void Clipboard.writeText(hcl).then(() => toast("Copied HCL", "success"));
+    if (id === "duplicate") mode.set({ kind: "view", key: saveDashboard(null, hcl.replace(/title\s*=\s*"([^"]*)"/, 'title = "$1 (copy)"')) });
+    if (id === "delete") void remove();
+  };
+  return (
+    <View style={{ flex: 1 }}>
+      {reads() ? (
+        <DashboardView
+          dashboard={parsed()!.dashboard!}
+          edit={editable() ? layout : undefined}
+          actions={() => (
+            <View class="flex-row items-center" style={{ gap: 4 }}>
+              {history().length ? <Button label="Undo" icon="history" variant="ghost" hint="Undo the last panel moved or resized" onPress={undo} testID="dash-view-undo" /> : null}
+              <Button label="Edit" icon="edit" variant="outline" onPress={() => mode.set({ kind: "edit", key: props.key_ })} testID="dash-edit" />
+              <PopMenu
+                accessibilityLabel="More"
+                items={[
+                  { id: "copy", label: "Copy HCL" },
+                  { id: "duplicate", label: "Duplicate" },
+                  { id: "delete", label: "Delete…", destructive: true },
+                ]}
+                onSelect={(e) => more(e.id)}
+              >
+                <View class="rounded-md hover:bg-accent" style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}>
+                  <Icon name="more" size={16} />
+                </View>
+              </PopMenu>
+              <Button icon="x" variant="ghost" hint="All dashboards" onPress={() => mode.set({ kind: "list" })} testID="dash-close" />
+            </View>
+          )}
+        />
+      ) : (
         <EmptyState
           icon="alert"
           title="This dashboard's HCL has errors"
-          hint={v.r.errors.map((e) => `line ${e.line}: ${e.message}`).join("\n")}
-          action={<Button label="Edit HCL" icon="edit" variant="primary" onPress={() => mode.set({ kind: "edit", key: v.key })} />}
+          hint={parsed()?.errors.map((e) => `line ${e.line}: ${e.message}`).join("\n")}
+          action={<Button label="Edit HCL" icon="edit" variant="primary" onPress={() => mode.set({ kind: "edit", key: props.key_ })} />}
         />
-      );
-    const key = v.key;
-    return (
-      <DashboardView
-        dashboard={v.r.dashboard}
-        actions={() => (
-          <View class="flex-row items-center" style={{ gap: 4 }}>
-            <Button label="Edit" icon="edit" variant="outline" onPress={() => mode.set({ kind: "edit", key })} testID="dash-edit" />
-            <PopMenu
-              accessibilityLabel="More"
-              items={[
-                { id: "copy", label: "Copy HCL" },
-                { id: "duplicate", label: "Duplicate" },
-                { id: "delete", label: "Delete…", destructive: true },
-              ]}
-              onSelect={(e) => {
-                const d = dashboards().find((x) => x.key === key)!;
-                if (e.id === "copy") void Clipboard.writeText(d.hcl).then(() => toast("Copied HCL", "success"));
-                if (e.id === "duplicate") mode.set({ kind: "view", key: saveDashboard(null, d.hcl.replace(/title\s*=\s*"([^"]*)"/, 'title = "$1 (copy)"')) });
-                if (e.id === "delete") void remove(key);
-              }}
-            >
-              <View class="rounded-md hover:bg-accent" style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}>
-                <Icon name="more" size={16} />
-              </View>
-            </PopMenu>
-            <Button icon="x" variant="ghost" hint="All dashboards" onPress={() => mode.set({ kind: "list" })} testID="dash-close" />
-          </View>
-        )}
-      />
-    );
+      )}
+    </View>
+  );
+}
+
+export function DashboardsPage() {
+  // Whether it exists, not its text: a layout change is drawn in place, with the panels' data kept.
+  const exists = computed(() => {
+    const m = mode();
+    return m.kind === "view" && dashboards().some((d) => d.key === m.key);
+  });
+  const body = () => {
+    const m = mode();
+    if (m.kind === "import") return <ImportView />;
+    if (m.kind === "edit") return <EditView key_={m.key} notes={m.notes} />;
+    return m.kind === "view" && exists() ? <SavedView key_={m.key} /> : <ListView />;
   };
 
   return <View style={{ flex: 1 }}>{body()}</View>;

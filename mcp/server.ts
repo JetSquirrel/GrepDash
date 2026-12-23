@@ -22,7 +22,7 @@ const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05
 const INSTRUCTIONS = `GreptimeDB through GrepDash. Start with health_check and SHOW TABLES (execute_sql), then describe_table.
 GreptimeDB SQL quotes identifiers with double quotes; level, service and message are keywords. Range queries use query_range, PromQL uses execute_tql.
 Dashboards: write GrepDash HCL (prompt dashboard_format) and check it with validate_dashboard.
-Data Tools drafts: create_draft, update_draft (pass the revision you read), preview_draft, then apply_draft only after the user agrees.`;
+Data Tools drafts: create_draft, update_draft (pass the revision you read), preview_draft, then apply_draft only after the user agrees. When this server was set up from GrepDash, the user also finds drafts in its Start a task page, and can edit, preview and apply them there.`;
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 interface Request {

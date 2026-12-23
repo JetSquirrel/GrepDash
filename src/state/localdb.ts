@@ -1,10 +1,11 @@
 import { exists, mkdir, readdir, stat, unlink } from "fs/promises";
-import { signal } from "nsh";
+import { computed, signal } from "nsh";
 import process, { run, spawn } from "process";
 import { errorMessage } from "../lib/greptime";
 import { install, isLocalUrl, layout, LOCAL_URL, onPath, pickRelease, RELEASES_API, start, type Child, type Installed, type Release, type Running, type Step, type Sys } from "../lib/localdb";
 import { toast } from "./app";
-import { activeProfile, addProfile, checkConnection, connection, profiles, saveProfile, useProfile } from "./connection";
+import { activeProfile, addProfile, checkConnection, connection, profiles, saveProfile, status, useProfile } from "./connection";
+import { sameServer } from "../lib/sharedDraft";
 import { load, save } from "./store";
 
 /** The system as the install steps use it: NSH's process and fs modules, and fetch. */
@@ -90,6 +91,15 @@ export const canManage = () => sys.dataDir != null && ["windows", "macos", "linu
 export const platformName = () => `${sys.platform} ${sys.arch}`;
 export const installRoot = () => (sys.dataDir ? layout(sys).root : "");
 export const sysPlatform = () => sys.platform;
+
+/** The phase as the cards show it: a GreptimeDB started elsewhere is known by its answers, and gone when they stop. */
+export const localPhase = computed((): Phase => {
+  const p = phase();
+  const here = sameServer(connection().url, LOCAL_URL);
+  if (p.kind === "idle" && here && status().state === "ok") return { kind: "running", external: true };
+  if (p.kind === "running" && p.external && here && status().state === "error") return { kind: "idle" };
+  return p;
+});
 
 let running: Running | null = null;
 

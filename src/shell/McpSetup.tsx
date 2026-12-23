@@ -1,9 +1,10 @@
-import { Clipboard, openUrl, Text, View } from "nsh";
+import { Clipboard, openUrl, signal, Text, View } from "nsh";
 import { Switch } from "nsh/base";
 import { claudeCommand, invocation, jsonConfig, MCP_DOCS, PASSWORD_PLACEHOLDER } from "../lib/mcpsetup";
 import { toast } from "../state/app";
 import { connection } from "../state/connection";
 import { appVersion, canInstallMcp, installMcpServer, mcpAllowWrite, mcpInstalled, mcpPath, mcpPhase } from "../state/mcpsetup";
+import { draftsDir } from "../state/sharedDrafts";
 import { Badge, Button, Card, ErrorBox, SectionTitle, Spinner } from "../ui/kit";
 import { Progress } from "./LocalSetup";
 
@@ -26,7 +27,9 @@ function Snippet(props: { title: string; text: string; testID: string }) {
 
 /** Settings: get GrepDash's MCP server and the setup an AI assistant needs to run it. */
 export function McpCard() {
-  const inv = () => invocation(mcpInstalled()?.binary ?? mcpPath(), connection(), { allowWrite: mcpAllowWrite() });
+  const inv = () => invocation(mcpInstalled()?.binary ?? mcpPath(), connection(), { allowWrite: mcpAllowWrite(), draftsDir: draftsDir() });
+  /** The commands to copy show once asked for. */
+  const opened = signal(false);
   const outdated = () => !!mcpInstalled() && !!appVersion() && mcpInstalled()!.version !== appVersion();
 
   const badge = () => {
@@ -85,7 +88,7 @@ export function McpCard() {
           This build can't install the MCP server. Run it from GrepDash's source with Bun: bun mcp/server.ts --url … (see the MCP server docs).
         </Text>
       )}
-      {canInstallMcp() ? (
+      {canInstallMcp() && opened() ? (
         <View style={{ gap: 10 }}>
           <View class="flex-row items-center" style={{ gap: 8 }}>
             <Switch
@@ -107,10 +110,14 @@ export function McpCard() {
               {`GrepDash leaves the password out: replace ${PASSWORD_PLACEHOLDER} with it after pasting.`}
             </Text>
           ) : null}
+          <Text class="text-xs text-muted-foreground" testID="mcp-drafts-note">
+            Tasks an assistant prepares show in Start a task, for you to check and run. Assistants set up before GrepDash had this need the setup above again.
+          </Text>
           {mcpInstalled() ? null : <Text class="text-xs text-muted-foreground">These work once the MCP server is installed.</Text>}
         </View>
       ) : null}
-      <View class="flex-row">
+      <View class="flex-row flex-wrap" style={{ gap: 8 }}>
+        {canInstallMcp() ? <Button label={opened() ? "Hide the setup" : "Show the setup to copy"} icon={opened() ? "chevronDown" : "chevronRight"} variant="outline" size="sm" onPress={() => opened.set(!opened())} testID="mcp-open" /> : null}
         <Button label="MCP server docs" icon="external" variant="ghost" size="sm" onPress={() => void openUrl(MCP_DOCS)} testID="mcp-docs" />
       </View>
     </Card>

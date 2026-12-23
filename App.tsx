@@ -12,7 +12,7 @@ import { MobileNav, Sidebar } from "./src/shell/Sidebar";
 import { Toasts } from "./src/shell/Toasts";
 import { TopBar } from "./src/shell/TopBar";
 import { loadPrefs, page } from "./src/state/app";
-import { checkConnection, loadConnections } from "./src/state/connection";
+import { checkConnection, loadConnections, watchConnection } from "./src/state/connection";
 import { loadDashboards } from "./src/state/dashboards";
 import { loadDrafts } from "./src/state/drafts";
 import { loadInterface, openHome, resetInterface, watchInterface } from "./src/state/interface";
@@ -51,6 +51,7 @@ function App() {
     // A GreptimeDB GrepDash installed here starts first when asked to, so the check finds it.
     await autoStartLocal();
     void checkConnection();
+    watchConnection();
   });
 
   return (

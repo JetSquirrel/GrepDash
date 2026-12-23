@@ -18,6 +18,8 @@ export function InterfaceCard() {
   const base = signal(saved());
   const problems = signal<Problem[]>(interfaceErrors());
   const dirty = () => draft() !== base();
+  /** The editor shows once asked for: most people never change this. */
+  const opened = signal(false);
   const changedOutside = () => dirty() && saved() !== base();
 
   // The file changed: the editor follows, unless there are edits in it.
@@ -57,12 +59,9 @@ export function InterfaceCard() {
       toast("Interface saved", "success");
     });
 
-  return (
-    <Card style={{ gap: 12 }} testID="interface-card">
-      <SectionTitle title="Interface" right={interfaceText() === null ? <Badge label="built-in" /> : <Badge label="custom" tone="success" />} />
-      <Text class="text-sm text-muted-foreground">
-        {`What the sidebar lists and in which order, the page GrepDash opens on, and its colors. ${keymap.label(RESET_KEYS)} brings the built-in interface back from anywhere.`}
-      </Text>
+  const editor = () => (
+    <View style={{ gap: 12 }}>
+      <Text class="text-xs text-muted-foreground">{`Changes to this file show at once. ${keymap.label(RESET_KEYS)} brings the built-in interface back from anywhere.`}</Text>
       {interfacePath() ? (
         <View class="flex-row items-center" style={{ gap: 6 }}>
           <Text class="font-mono text-xs text-muted-foreground" style={{ flex: 1, userSelect: "text" }} testID="interface-path">
@@ -71,9 +70,22 @@ export function InterfaceCard() {
           <Button icon="copy" size="sm" variant="ghost" hint="Copy the path: changes to the file show within a second or two" onPress={() => void Clipboard.writeText(interfacePath()!).then(() => toast("Copied the path", "success"))} />
         </View>
       ) : null}
-      <View class="overflow-hidden rounded-md border border-border" style={{ height: 320 }}>
+      <View class="overflow-hidden rounded-md border border-border" style={{ height: 340 }}>
         <Editor testID="interface-hcl" accessibilityLabel="Interface HCL" language="hcl" value={draft()} onChange={(e) => edit(e.value)} fontSize={13} style={{ flex: 1 }} />
       </View>
+    </View>
+  );
+
+  return (
+    <Card style={{ gap: 12 }} testID="interface-card">
+      <SectionTitle title="Interface" right={interfaceText() === null ? <Badge label="built-in" /> : <Badge label="custom" tone="success" />} />
+      <View class="flex-row items-center" style={{ gap: 12 }}>
+        <Text class="text-sm text-muted-foreground" style={{ flex: 1 }}>
+          What the sidebar lists, the page GrepDash opens on, and its colors.
+        </Text>
+        <Button label={opened() ? "Hide the editor" : "Customize"} icon={opened() ? "chevronDown" : "edit"} variant="outline" size="sm" onPress={() => opened.set(!opened())} testID="interface-open" />
+      </View>
+      {opened() ? editor() : null}
       {problems().length ? (
         <View class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2" style={{ gap: 3 }} testID="interface-problems">
           <Text class="text-xs text-destructive">{problems().map((p) => `line ${p.line}: ${p.message}`).join("\n")}</Text>
@@ -90,7 +102,7 @@ export function InterfaceCard() {
           The file changed since you began editing. Saving replaces it; Discard edits loads it.
         </Text>
       ) : null}
-      <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
+      {opened() || dirty() || canRestore() ? <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
         {interfaceText() !== null ? (
           <Button
             label="Reset to built-in"
@@ -104,8 +116,8 @@ export function InterfaceCard() {
         ) : null}
         <View style={{ flex: 1 }} />
         {dirty() ? <Button label="Discard edits" variant="ghost" onPress={follow} testID="interface-discard" /> : null}
-        <Button label="Save" icon="save" variant="primary" disabled={!dirty() || !!problems().length} onPress={() => void apply()} testID="interface-save" />
-      </View>
+        {opened() || dirty() ? <Button label="Save" icon="save" variant="primary" disabled={!dirty() || !!problems().length} onPress={() => void apply()} testID="interface-save" /> : null}
+      </View> : null}
     </Card>
   );
 }

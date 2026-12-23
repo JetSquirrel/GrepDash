@@ -1,5 +1,7 @@
 // bun test mcp — the MCP server end to end, against a stubbed GreptimeDB HTTP API.
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
+import { readDraft } from "../src/lib/sharedDraft";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -232,6 +234,21 @@ describe("task drafts", () => {
     expect(applied.text).toContain("Wrote 3 rows to public.app_logs");
     expect(calls.map((c) => `${c.method} ${c.path.split("?")[0]}`)).toContain("POST /v1/events/pipelines/import_app_logs");
     expect(calls.at(-1)!.path).toContain("/v1/events/logs?db=public&table=app_logs&pipeline_name=import_app_logs");
+
+    // The app reads the file, which now says the revision is written: neither side writes it again.
+    const file = readDraft(created.id, await readFile(join(dir, `${created.id}.json`), "utf8"))!;
+    expect(file).toMatchObject({ revision: 2, lastWrittenRevision: 2, connection: { database: "public", url: "http://localhost:4000" } });
+    calls = [];
+    expect((await w.call("apply_draft", { id: created.id, revision: 2 })).text).toContain("has already been written");
+    expect(calls.some((c) => c.path.startsWith("/v1/events/logs"))).toBe(false);
+  });
+
+  test("a draft names its server without the user and password in its address", async () => {
+    const { call } = server(["--url", "http://ops:secret@localhost:4000/"]);
+    const d = JSON.parse((await call("create_draft", { task: "browse" })).text);
+    const text = await readFile(join(dir, `${d.id}.json`), "utf8");
+    expect(JSON.parse(text).connection.url).toBe("http://localhost:4000");
+    expect(text).not.toContain("secret");
   });
 
   test("an edit that breaks the order is refused and nothing is saved", async () => {

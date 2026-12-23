@@ -689,6 +689,31 @@ test("says when GreptimeDB is unreachable", async () => {
   await app.waitFor("text:Disconnected");
 });
 
+test("a GreptimeDB started later is found by itself, and the open dashboard loads", async () => {
+  let up = false;
+  const seen: Seen = { sql: [], requests: [] };
+  const routes = greptime(seen);
+  const network = Object.fromEntries(Object.entries(routes).map(([k, answer]) => [k, (r: StubRequest) => (!up ? { error: "connection refused" } : typeof answer === "function" ? (answer as (r: StubRequest) => object)(r) : answer)]));
+  const app = await open("./App.tsx", { ...size, network });
+  await app.waitFor("id:no-db-banner");
+  await app.press("id:nav-dashboards");
+  await app.press("id:dash-example");
+  await app.waitFor("id:panel-error-rps");
+  up = true;
+  await app.waitFor("id:stat-rps", { timeout: 8000 });
+  expect(app.shows("id:no-db-banner")).toBe(false);
+  expect(app.shows("text:Disconnected")).toBe(false);
+});
+
+test("a refused password is not tried again", async () => {
+  let asked = 0;
+  const app = await open("./App.tsx", { ...size, network: greptime(undefined, { [`GET ${DB}/health`]: { body: {} }, [`POST ${DB}/v1/sql*`]: (r: StubRequest) => (new URLSearchParams(String(r.body)).get("sql")?.includes("version()") && asked++, { status: 401, body: "" }) }) });
+  await app.waitFor("text:Disconnected");
+  const once = asked;
+  await app.wait(4000);
+  expect(asked).toBe(once);
+});
+
 test("with nothing at localhost, points to setting up GreptimeDB; without processes, the ways to run it", async () => {
   // The headless host keeps no files and runs no programs, as the web build: the card lists the other ways.
   const app = await open("./App.tsx", { ...size, network: greptime(undefined, { [`GET ${DB}/health`]: { error: "connection refused" } }) });
@@ -853,6 +878,84 @@ test("dragging a panel moves its block in the HCL, keeping its data", async () =
   expect(ids.slice().sort()).toEqual([...EXAMPLE_IDS].sort());
   // The comments of the example are still there.
   expect(hcl).toContain("# A dashboard is HCL");
+});
+
+const readIds = (app: Awaited<ReturnType<typeof open>>) => [...(JSON.parse(app.storage()["grepdash.dashboards"])[0].hcl as string).matchAll(/panel "([^"]+)"/g)].map((m) => m[1]);
+
+test("panels drag right on an open dashboard: the others make room, letting go saves, Undo brings it back", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.press("id:nav-dashboards");
+  await app.press("id:dash-example");
+  await app.waitFor("id:stat-rps");
+  expect(app.shows("id:remove-rps")).toBe(false);
+  const queries = () => seen.requests.map((r) => r.url).filter((u) => !u.includes("/health")).length;
+  // Until every panel has asked for its data.
+  let before = -1;
+  while (before !== queries()) {
+    before = queries();
+    await app.wait(200);
+  }
+  const error = app.layout("id:frame-error_rate")!;
+
+  await app.dragAndHold("id:drag-rps", { x: 620, y: 0 });
+  await app.waitFor("id:drop-place");
+  // Error rate stands where Requests stood, before anything is saved.
+  await app.waitUntil(() => app.layout("id:frame-error_rate")!.x < error.x - 100);
+  await app.drop();
+  await app.waitUntil(() => !app.shows("id:drop-place") && !!app.storage()["grepdash.dashboards"]);
+  expect(readIds(app).indexOf("rps")).toBeGreaterThan(readIds(app).indexOf("error_rate"));
+  await app.wait(400);
+  expect(queries()).toBe(before);
+
+  await app.press("id:dash-view-undo");
+  await app.waitUntil(() => app.layout("id:frame-error_rate")!.x === error.x);
+  expect(readIds(app)).toEqual([...EXAMPLE_IDS]);
+  expect(app.shows("id:dash-view-undo")).toBe(false);
+});
+
+test("a panel held at the bottom edge scrolls the dashboard and lands in a row further down", async () => {
+  const app = await open("./App.tsx", { network: greptime(), width: 1300, height: 560 });
+  await app.press("id:nav-dashboards");
+  await app.press("id:dash-example");
+  await app.waitFor("id:frame-rps");
+  const last = EXAMPLE_IDS.at(-1)!;
+  const y = app.layout(`id:frame-${last}`)!.y;
+  const from = app.layout("id:drag-rps")!;
+  await app.dragAndHold("id:drag-rps", { x: 0, y: 545 - from.y - from.height / 2 });
+  await app.waitUntil(() => app.layout(`id:frame-${last}`)!.y < Math.min(y - 100, 520));
+  await app.wait(1500);
+  await app.drop();
+  await app.waitFor("id:dash-view-undo");
+  expect(readIds(app).indexOf("rps")).toBeGreaterThan(EXAMPLE_IDS.length - 3);
+});
+
+test("a panel dropped where it was stays, and each edge resizes one way", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.press("id:nav-dashboards");
+  await app.press("id:dash-example");
+  await app.waitFor("id:frame-rps");
+  await app.drag("id:drag-rps", { x: 40, y: 10 });
+  await app.wait(400);
+  expect(app.shows("id:dash-view-undo")).toBe(false);
+
+  const was = app.layout("id:frame-rps")!;
+  await app.drag("id:resize-right-rps", { x: 100, y: 80 });
+  await app.waitFor("id:dash-view-undo");
+  const wide = app.layout("id:frame-rps")!;
+  expect(wide.width > was.width && wide.height === was.height).toBe(true);
+  await app.wait(300);
+  await app.drag("id:resize-bottom-rps", { x: 100, y: 65 });
+  await app.waitUntil(() => app.layout("id:frame-rps")!.height === was.height + 60);
+  expect(app.layout("id:frame-rps")!.width).toBe(wide.width);
+});
+
+test("phones read dashboards without handles", async () => {
+  const app = await open("./App.tsx", { network: greptime(), width: 390, height: 800 });
+  await app.press("id:nav-dashboards");
+  await app.press("id:dash-example");
+  await app.waitFor("id:frame-rps");
+  expect(app.shows("id:drag-rps")).toBe(false);
 });
 
 test("resizing, removing and undoing in the dashboard editor", async () => {
