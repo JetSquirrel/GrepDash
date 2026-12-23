@@ -1,48 +1,13 @@
-import { computed, effect, signal, Text, untracked, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
 import { Tree } from "nsh/base";
-import { allColumns, errorMessage, tables, type TableInfo } from "../../lib/greptime";
-import { latest } from "../../lib/latest";
-import { connection, dbVersion } from "../../state/connection";
+import { loadSchema, schemaColumns as cols, schemaError as error, schemaLoading as loading, schemaTables as list } from "../../state/schema";
 import { Icon } from "../../ui/icons";
 import { Button, EmptyState, Loading, TextField } from "../../ui/kit";
 
-interface Col {
-  name: string;
-  type: string;
-  semantic: string;
-}
-
 /** The database's tables and their columns: pressing a table previews it, a column inserts its name. */
 export function SchemaExplorer(props: { onPreview: (table: string, timeColumn?: string) => void; onInsert: (text: string) => void }) {
-  const list = signal<TableInfo[]>([]);
-  const cols = signal<Map<string, Col[]>>(new Map());
-  const loading = signal(true);
-  const error = signal<string | null>(null);
   const filter = signal("");
   const expanded = signal<string[]>([]);
-
-  const begin = latest();
-  const load = async () => {
-    const current = begin();
-    loading.set(true);
-    error.set(null);
-    try {
-      const c = connection();
-      const [ts, cs] = await Promise.all([tables(c, c.database), allColumns(c, c.database)]);
-      if (!current()) return;
-      list.set(ts);
-      cols.set(cs);
-    } catch (e) {
-      if (current()) error.set(errorMessage(e));
-    } finally {
-      if (current()) loading.set(false);
-    }
-  };
-  effect(() => {
-    dbVersion();
-    connection();
-    untracked(() => void load());
-  });
 
   const items = computed(() => {
     const f = filter().trim().toLowerCase();
@@ -64,7 +29,7 @@ export function SchemaExplorer(props: { onPreview: (table: string, timeColumn?: 
     <View style={{ flex: 1, gap: 8, minHeight: 0 }}>
       <View class="flex-row items-center" style={{ gap: 6 }}>
         <TextField value={filter()} onChange={(v) => filter.set(v)} placeholder={list().length ? `Search ${list().length} tables` : "Search tables"} icon="search" testID="schema-filter" />
-        <Button icon="refresh" variant="ghost" size="sm" hint="Reload schema" onPress={() => void load()} testID="schema-reload" />
+        <Button icon="refresh" variant="ghost" size="sm" hint="Reload schema" onPress={() => void loadSchema()} testID="schema-reload" />
       </View>
       {loading() && !list().length ? (
         <Loading label="Loading schema…" />

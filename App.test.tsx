@@ -272,6 +272,26 @@ test("connects and shows the server version", async () => {
   expect(app.shows("id:nav-query")).toBe(false);
 });
 
+test("the SQL editor suggests columns and tables as they are typed", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size, storage: tabs("") });
+  await goToSql(app);
+  await app.waitFor("id:schema-tree");
+  await app.type("id:sql-editor", "");
+  const keys = async (text: string) => {
+    for (const k of text) {
+      await app.keyboard.press(k === " " ? "space" : k === "\n" ? "enter" : k);
+      await app.wait(20);
+    }
+  };
+  // Enter takes the suggestion while a word is unfinished, and is a new line after a whole one.
+  await keys("select us\n from cp\n\nwhere host\n");
+  await app.press("id:run");
+  await app.waitUntil(() => seen.sql.includes("select usage from cpu\nwhere host"));
+  // The list and the suggestions share one reading of the schema.
+  expect(seen.sql.filter((s) => /information_schema\.columns WHERE table_schema/.test(s)).length).toBe(1);
+});
+
 test("data tools are a task and one Data page with a tab each", async () => {
   const app = await open("./App.tsx", { network: greptime(), ...size });
   for (const gone of ["tables", "ingest", "pipelines", "flows"]) expect(app.shows(`id:nav-${gone}`)).toBe(false);
@@ -336,26 +356,6 @@ test("reads a logs table and opens a line", async () => {
   expect(app.texts()).toContain("2 lines");
 });
 
-test("finds traces and opens the slowest failure", async () => {
-  const app = await open("./App.tsx", { network: greptime(), ...size });
-  await app.press("id:nav-traces");
-  await app.waitFor("id:waterfall");
-  expect(app.texts()).toContain("frontend · GET /checkout");
-  expect(app.texts()).toContain("2 errors");
-  await app.waitFor("id:span-details");
-});
-
-test("browses a table's columns and DDL, then queries it", async () => {
-  const app = await open("./App.tsx", { network: greptime(), ...size });
-  await app.press("id:nav-data");
-  await app.press("label:cpu");
-  await app.waitFor("id:columns");
-  expect(app.texts()).toContain("public.cpu");
-  await app.press("id:table-tab-ddl");
-  await app.waitFor("id:ddl");
-  await app.press("id:query-table");
-  await app.waitFor("id:page-data");
-  await app.waitFor("id:results");
 test("filters logs by a column's value, groups them into patterns and saves the search", async () => {
   const seen: Seen = { sql: [], requests: [] };
   const app = await open("./App.tsx", { network: greptime(seen), ...size });
@@ -468,6 +468,26 @@ test("says so when the database has no triggers", async () => {
   expect(app.shows("id:alert-new")).toBe(false);
 });
 
+test("finds traces and opens the slowest failure", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.press("id:nav-traces");
+  await app.waitFor("id:waterfall");
+  expect(app.texts()).toContain("frontend · GET /checkout");
+  expect(app.texts()).toContain("2 errors");
+  await app.waitFor("id:span-details");
+});
+
+test("browses a table's columns and DDL, then queries it", async () => {
+  const app = await open("./App.tsx", { network: greptime(), ...size });
+  await app.press("id:nav-data");
+  await app.press("label:cpu");
+  await app.waitFor("id:columns");
+  expect(app.texts()).toContain("public.cpu");
+  await app.press("id:table-tab-ddl");
+  await app.waitFor("id:ddl");
+  await app.press("id:query-table");
+  await app.waitFor("id:page-data");
+  await app.waitFor("id:results");
   expect(app.texts()).toContain("3 rows");
   await app.press("id:data-view-browse");
   await app.press("id:data-view-sql");
