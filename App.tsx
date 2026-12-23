@@ -1,4 +1,4 @@
-import { mount, signal, View } from "nsh";
+import { keymap, mount, signal, View } from "nsh";
 import { DashboardsPage } from "./src/pages/dashboards/DashboardsPage";
 import { DataPage } from "./src/pages/DataPage";
 import { LogsPage } from "./src/pages/LogsPage";
@@ -6,6 +6,7 @@ import { MetricsPage } from "./src/pages/MetricsPage";
 import { SettingsPage } from "./src/pages/SettingsPage";
 import { TasksPage } from "./src/pages/tasks/TasksPage";
 import { TracesPage } from "./src/pages/TracesPage";
+import { RESET_KEYS } from "./src/shell/InterfaceSettings";
 import { NoDatabaseBanner } from "./src/shell/LocalSetup";
 import { MobileNav, Sidebar } from "./src/shell/Sidebar";
 import { Toasts } from "./src/shell/Toasts";
@@ -14,6 +15,7 @@ import { loadPrefs, page } from "./src/state/app";
 import { checkConnection, loadConnections } from "./src/state/connection";
 import { loadDashboards } from "./src/state/dashboards";
 import { loadDrafts } from "./src/state/drafts";
+import { loadInterface, openHome, resetInterface, watchInterface } from "./src/state/interface";
 import { autoStartLocal, loadLocalDb } from "./src/state/localdb";
 import { loadMcp } from "./src/state/mcpsetup";
 import { loadQueries } from "./src/state/queries";
@@ -41,7 +43,10 @@ function renderPage() {
 
 function App() {
   const ready = signal(false);
-  Promise.all([loadPrefs(), loadConnections(), loadQueries(), loadDashboards(), loadDrafts(), loadLocalDb(), loadMcp()]).then(async () => {
+  keymap.bind(RESET_KEYS, () => void resetInterface(), { when: "always", overFocused: true });
+  Promise.all([loadPrefs(), loadConnections(), loadQueries(), loadDashboards(), loadDrafts(), loadLocalDb(), loadMcp(), loadInterface()]).then(async () => {
+    openHome();
+    watchInterface();
     ready.set(true);
     // A GreptimeDB GrepDash installed here starts first when asked to, so the check finds it.
     await autoStartLocal();

@@ -5,6 +5,7 @@ import { prefs, setPrefs, toast, type Theme } from "../state/app";
 import { activeId, addProfile, DEFAULT_CONNECTION, profiles, removeProfile, saveProfile, useProfile, type Profile } from "../state/connection";
 import { confirmDanger } from "../ui/confirm";
 import { LocalGreptimeCard } from "../shell/LocalSetup";
+import { InterfaceCard } from "../shell/InterfaceSettings";
 import { McpCard } from "../shell/McpSetup";
 import { Icon } from "../ui/icons";
 import { Badge, Button, Card, ErrorBox, Segmented, SectionTitle, TextField } from "../ui/kit";
@@ -140,6 +141,7 @@ export function SettingsPage() {
           </View>
         </Card>
         <McpCard />
+        <InterfaceCard />
         <View style={{ flexDirection: compactWorkspace() ? "column" : "row", gap: 16 }}>
           <Card style={{ flex: 1, gap: 12 }}>
             <SectionTitle title="Appearance" />

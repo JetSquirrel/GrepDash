@@ -9,7 +9,7 @@ import { errorMessage, promLabelValues, sqlRows } from "../../lib/greptime";
 import { formatAgo } from "../../lib/results";
 import { toast } from "../../state/app";
 import { connection } from "../../state/connection";
-import { createFolder, currentFolder, folders, dashboards, deleteDashboard, saveDashboard, summary } from "../../state/dashboards";
+import { createFolder, currentFolder, dashboardMode as mode, folders, dashboards, deleteDashboard, saveDashboard, summary } from "../../state/dashboards";
 import { confirmDanger } from "../../ui/confirm";
 import { Icon } from "../../ui/icons";
 import { Button, Dropdown, EmptyState, Segmented, TextArea, TextField } from "../../ui/kit";
@@ -32,10 +32,6 @@ const NEW_DASHBOARD = `dashboard "new-dashboard" {
   }
 }
 `;
-
-type Mode = { kind: "list" } | { kind: "view"; key: string } | { kind: "edit"; key: string | null; notes?: string[] } | { kind: "import" };
-
-const mode = signal<Mode>({ kind: "list" });
 
 const UNIT_LINE = 30;
 

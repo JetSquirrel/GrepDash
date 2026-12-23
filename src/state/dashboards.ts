@@ -11,8 +11,9 @@ export interface SavedDashboard {
 }
 
 export const dashboards = signal<SavedDashboard[]>([]);
-/** The dashboard open on the page, by key; null for the list. */
-export const openDashboard = signal<string | null>(null);
+/** What the Dashboards page shows: the list, a dashboard by key, its editor (null: a new one) or an import. */
+export type DashboardMode = { kind: "list" } | { kind: "view"; key: string } | { kind: "edit"; key: string | null; notes?: string[] } | { kind: "import" };
+export const dashboardMode = signal<DashboardMode>({ kind: "list" });
 
 export const folders = signal<string[]>([]);
 export const currentFolder = signal("");
@@ -49,7 +50,6 @@ export function saveDashboard(key: string | null, hcl: string, folder = currentF
 
 export function deleteDashboard(key: string) {
   dashboards.update((ds) => ds.filter((d) => d.key !== key));
-  if (openDashboard() === key) openDashboard.set(null);
   persist();
 }
 
