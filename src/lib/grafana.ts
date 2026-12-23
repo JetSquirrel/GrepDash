@@ -215,7 +215,12 @@ function variablesOf(list: any[], notes: string[]): Variable[] {
     if (!v?.name) continue;
     const current = v.multi && Array.isArray(v.current?.value) ? v.current.value.map(String) as string[] : typeof v.current?.value === "string" && v.current.value !== "$__all" ? v.current.value : undefined;
     const base = { name: String(v.name), label: v.label || undefined, all: !!v.includeAll, ...(v.multi ? { multi: true } : {}), default: current };
-    if (v.type === "custom") {
+    // Loki's label_values reads as PromQL's: only the datasource tells them apart.
+    if (v.type === "query" && /loki/.test(datasourceType(v.datasource))) {
+      const known: unknown[] = [...(Array.isArray(v.options) ? v.options.map((o: any) => o?.value) : []), ...(Array.isArray(current) ? current : [current])];
+      out.push({ ...base, values: [...new Set(known.filter((x): x is string => typeof x === "string" && x !== "" && x !== "$__all"))] });
+      notes.push(`variable $${v.name}: a loki query has no GreptimeDB equivalent here; it keeps the values the dashboard was saved with. Rewrite it as SQL or label_values to list the current ones`);
+    } else if (v.type === "custom") {
       const values = String(v.query ?? "")
         .split(",")
         .map((s) => s.trim().replace(/^.* : /, ""))

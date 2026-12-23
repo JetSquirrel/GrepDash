@@ -228,6 +228,34 @@ test("a Loki query is left out with a note, not read as PromQL", () => {
   expect(r.notes).toEqual(["Errors", "Error rate", "Mixed"].map((t) => `"${t}": a loki query has no GreptimeDB equivalent here; rewrite it as SQL or PromQL`));
 });
 
+test("a Loki variable keeps the values it had, not its query, which only looks like PromQL's", () => {
+  const loki = { type: "loki", uid: "l" };
+  const r = importGrafana(
+    JSON.stringify({
+      title: "Loki variables",
+      panels: [{ type: "stat", title: "Up", targets: [{ expr: 'up{app=~"$app"}' }] }],
+      templating: {
+        list: [
+          { name: "app", type: "query", datasource: loki, query: "label_values(app)", current: { value: "api" } },
+          { name: "pod", type: "query", datasource: loki, query: { label: "pod", stream: '{app="$app"}', type: 1 }, multi: true, current: { value: ["a", "b"] }, options: [{ value: "$__all" }, { value: "a" }, { value: "b" }, { value: "c" }] },
+          { name: "level", type: "query", datasource: loki, query: 'label_values({app="x"}, level)', includeAll: true, current: { value: "$__all" } },
+          { name: "instance", type: "query", datasource: { type: "prometheus" }, query: "label_values(up, instance)" },
+        ],
+      },
+    }),
+  );
+  expect(r.dashboard.variables.map((v) => [v.name, v.promql, v.values])).toEqual([
+    ["app", undefined, ["api"]],
+    ["pod", undefined, ["a", "b", "c"]],
+    ["level", undefined, []],
+    ["instance", "label_values(up, instance)", undefined],
+  ]);
+  expect(r.notes).toEqual(["app", "pod", "level"].map((n) => `variable $${n}: a loki query has no GreptimeDB equivalent here; it keeps the values the dashboard was saved with. Rewrite it as SQL or label_values to list the current ones`));
+  const read = parseDashboard(dashboardToHcl(r.dashboard));
+  expect(read.errors).toEqual([]);
+  expect(read.dashboard!.variables.map((v) => [v.name, v.all, v.values, v.promql])).toEqual(r.dashboard.variables.map((v) => [v.name, v.all, v.values, v.promql]));
+});
+
 test("Grafana's relative ranges map to the nearest offered", () => {
   expect(grafanaRange("now-1h")).toBe("1h");
   expect(grafanaRange("now-2h")).toBe("3h");
