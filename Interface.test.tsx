@@ -57,6 +57,9 @@ test("Settings edits the interface: errors by line and no save, then saved and s
   const app = await open("./App.tsx", { network: {}, ...size });
   await app.waitFor("id:nav-settings");
   await app.press("id:nav-settings");
+  await app.waitFor("id:interface-open");
+  expect(app.shows("id:interface-hcl")).toBe(false);
+  await app.press("id:interface-open");
   await app.waitFor("id:interface-hcl");
   const write = async (text: string) => {
     await app.type("id:interface-hcl", " "); // Focuses it.

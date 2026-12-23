@@ -517,6 +517,12 @@ export function describeDraft(d: Draft, ctx: Context) {
   };
 }
 
+/** A server's address without a user or password written into it: drafts hold no credentials. */
+function addressOf(url: string): string {
+  const u = new URL(url);
+  return `${u.origin}${u.pathname.replace(/\/+$/, "")}`;
+}
+
 const listTaskTemplates: Tool = {
   name: "list_task_templates",
   title: "List task templates",
@@ -557,7 +563,7 @@ const createDraft: Tool = {
     if (!TASK_IDS.includes(task)) throw new ToolError(`task must be one of ${TASK_IDS.join(", ")}`);
     const conn = { ...cfg.conn, database: str(a, "database", true) ?? cfg.conn.database };
     const ctx = await schemaContext(conn);
-    let d = newDraft(task, { profile: "mcp", database: conn.database });
+    let d = newDraft(task, { profile: "mcp", database: conn.database, url: addressOf(conn.url) });
     const sample = str(a, "sample", true);
     if (sample) {
       const src = findStep(d, "source");
@@ -769,6 +775,7 @@ const applyDraft: Tool = {
     const issues = validateDraft(d, await schemaContext(conn));
     if (issues.length) throw new ToolError(`The draft has problems: ${issues.map((i) => i.message).join("; ")}`);
     if (d.task === "import-logs") {
+      if (d.lastWrittenRevision === d.revision) throw new ToolError(`Revision ${d.revision} of draft ${d.id} has already been written. Writing it again would duplicate its records; change the draft first if that is wanted.`);
       const run = runImport(d);
       if (run.issues.length) throw new ToolError(`Some records fail to map: ${run.issues.slice(0, 5).map((i) => `record ${i.record}: ${i.message}`).join("; ")}`);
       const t = findStep(d, "target")!.settings;
@@ -777,7 +784,9 @@ const applyDraft: Tool = {
       const existing = await getPipeline(conn, name).catch(() => null);
       if (existing?.content !== yaml) await savePipeline(conn, name, yaml);
       const rows = await ingestLogs(conn, t.table.trim(), name, importBody(d), "application/x-ndjson");
-      return `Wrote ${rows} rows to ${conn.database}.${t.table.trim()} through pipeline ${name} (draft ${d.id}, revision ${d.revision}).`;
+      // GrepDash and later calls then know this revision is in the table.
+      const marked = await drafts.get(d.id).then((now) => drafts.put({ ...now, lastWrittenRevision: d.revision }, now.revision)).then(() => true, () => false);
+      return `Wrote ${rows} rows to ${conn.database}.${t.table.trim()} through pipeline ${name} (draft ${d.id}, revision ${d.revision}).${marked ? "" : " The draft could not be marked as written: do not apply this revision again."}`;
     }
     if (d.task === "aggregate") {
       const p = aggregateParts(d);

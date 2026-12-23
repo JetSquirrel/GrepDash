@@ -14,7 +14,7 @@ import {
   localDb,
   localLog,
   lookAround,
-  phase,
+  localPhase,
   platformName,
   setAutoStart,
   startLocal,
@@ -30,7 +30,7 @@ const mb = (bytes: number) => `${Math.round(bytes / 1e6)} MB`;
 
 /** When nothing answers at localhost, says so on every page and offers to set up a GreptimeDB here. */
 export function NoDatabaseBanner() {
-  const show = () => !dismissed() && page() !== "settings" && status().state === "error" && isLocalUrl(connection().url) && phase().kind !== "running";
+  const show = () => !dismissed() && page() !== "settings" && status().state === "error" && isLocalUrl(connection().url) && localPhase().kind !== "running";
   // A component's body runs once: the condition lives inside the JSX, so it follows the status.
   return (
     <View>
@@ -38,7 +38,7 @@ export function NoDatabaseBanner() {
     <View class="flex-row items-center border-b border-border bg-accent px-4" style={{ gap: 10, minHeight: 40, paddingVertical: 6 }} testID="no-db-banner">
       <Icon name="database" size={15} color="accent-foreground" />
       <Text class="text-sm text-accent-foreground" style={{ flex: 1 }}>
-        {phase().kind === "installing" || phase().kind === "starting"
+        {localPhase().kind === "installing" || localPhase().kind === "starting"
           ? "Setting up GreptimeDB on this computer…"
           : `Nothing answers at ${connection().url}. ${canManage() ? "GrepDash can install GreptimeDB on this computer and start it." : "Start GreptimeDB, or connect to another one in Settings."}`}
       </Text>
@@ -122,7 +122,7 @@ export function LocalGreptimeCard() {
   });
 
   const badge = () => {
-    const p = phase();
+    const p = localPhase();
     if (p.kind === "running") return <Badge label={p.external ? "Running (started elsewhere)" : "Running"} tone="success" testID="local-state" />;
     if (p.kind === "installing" || p.kind === "starting") return <Badge label={p.kind === "installing" ? "Installing" : "Starting"} tone="warning" testID="local-state" />;
     if (p.kind === "error") return <Badge label="Problem" tone="danger" testID="local-state" />;
@@ -130,7 +130,7 @@ export function LocalGreptimeCard() {
   };
 
   const body = () => {
-    const p = phase();
+    const p = localPhase();
     if (!canManage())
       return (
         <Text class="text-sm text-muted-foreground">

@@ -112,6 +112,9 @@ test("the setup an assistant needs, without the password", () => {
   expect(claudeCommand(plain)).toBe(`claude mcp add grepdash -- "${bin}" --url http://localhost:4000 --database public`);
   expect(JSON.parse(jsonConfig(plain))).toEqual({ mcpServers: { grepdash: { command: bin, args: ["--url", "http://localhost:4000", "--database", "public"] } } });
 
+  const drafts = invocation(bin, CONN, { allowWrite: false, draftsDir: "/Users/jo/Library/Application Support/grepdash/drafts" });
+  expect(claudeCommand(drafts).endsWith('--drafts-dir "/Users/jo/Library/Application Support/grepdash/drafts"')).toBe(true);
+
   const auth = invocation("/home/jo/.local/share/grepdash/mcp/grepdash-mcp", { ...CONN, url: "https://db.example.com", database: "prod", username: "ops", timezone: "Asia/Shanghai" }, { allowWrite: true });
   expect(claudeCommand(auth)).toBe(
     'claude mcp add grepdash -e GREPTIMEDB_USER=ops -e "GREPTIMEDB_PASSWORD=<password>" -- /home/jo/.local/share/grepdash/mcp/grepdash-mcp --url https://db.example.com --database prod --timezone Asia/Shanghai --allow-write true',

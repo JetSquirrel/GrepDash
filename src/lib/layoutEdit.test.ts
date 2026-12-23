@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import { EXAMPLE_DASHBOARD, parseDashboard } from "./dashboard";
-import { dropAt, movePanel, removePanel, resizePanel, stepDrop, type PanelRect } from "./layoutEdit";
+import { draggedSize, dropAt, movedRows, movePanel, place, rectsOf, removePanel, resizePanel, stepDrop, type PanelRect } from "./layoutEdit";
 
 const SRC = `dashboard "d" {
   title = "D"
@@ -148,8 +148,11 @@ test("where a dropped panel lands", () => {
   expect(dropAt(panels, rows, "a", 280, 50)).toEqual({ endOf: "" });
   expect(dropAt(panels, rows, "c", 10, 50)).toEqual({ before: "a" });
   expect(dropAt(panels, rows, "a", 50, 120)).toEqual({ endOf: "Hosts" });
-  expect(dropAt(panels, rows, "a", 100, 200)).toEqual({ before: "d" });
-  expect(dropAt(panels, rows, "a", 250, 200)).toEqual({ endOf: "Hosts" });
+  // Nothing fits beside a panel as wide as the dashboard: above it or below it.
+  expect(dropAt(panels, rows, "a", 250, 160)).toEqual({ before: "d" });
+  expect(dropAt(panels, rows, "a", 20, 220)).toEqual({ endOf: "Hosts" });
+  // Let go where it was.
+  expect(dropAt(panels, rows, "b", 190, 90)).toBe(null);
   // Past everything: the nearest panel decides.
   expect(dropAt(panels, rows, "d", 290, 400)).toEqual({ endOf: "" });
   expect(dropAt([panels[0]], [], "a", 10, 10)).toBe(null);
@@ -163,4 +166,49 @@ test("a panel steps earlier and later in reading order, across rows", () => {
   expect(order(movePanel(SRC, "rps", stepDrop(d, "rps", 1)!)!)).toEqual(["-: notes,rps", "Hosts: cpu", "Empty: "]);
   expect(stepDrop(d, "notes", 1)).toEqual({ endOf: "Hosts" });
   expect(stepDrop(d, "cpu", 1)).toBe(null);
+});
+
+test("panels stand side by side, wrap, and leave a collapsed row's place", () => {
+  const d = parseDashboard(EXAMPLE_DASHBOARD).dashboard!;
+  const at = place(d.rows);
+  for (const row of d.rows) {
+    let used = 0;
+    let y = -1;
+    for (const p of row.panels) {
+      const is = at.panels.get(p.id)!;
+      if (used + p.width > 24) used = 0;
+      expect([is.col, is.span, is.height]).toEqual([used, p.width, p.height * 30 + 10]);
+      expect(is.y >= y).toBe(true);
+      used += p.width;
+      y = is.y;
+    }
+  }
+  const first = d.rows.find((r) => r.title)!;
+  const closed = place(d.rows, (t) => t === first.title);
+  expect(first.panels.some((p) => closed.panels.has(p.id))).toBe(false);
+  expect(closed.height < at.height).toBe(true);
+});
+
+test("what a drag shows is what it writes", () => {
+  const d = parseDashboard(EXAMPLE_DASHBOARD).dashboard!;
+  const { panels, rows } = rectsOf(place(d.rows), 1200);
+  let moves = 0;
+  for (const { id } of panels)
+    for (const over of [...panels, ...rows])
+      for (const side of [0.2, 0.8]) {
+        const to = dropAt(panels, rows, id, over.x + over.width * side, over.y + over.height * side);
+        if (!to) continue;
+        const shown = movedRows(d.rows, id, to).map((r) => [r.title, r.panels.map((p) => p.id)]);
+        const written = movePanel(EXAMPLE_DASHBOARD, id, to) ?? EXAMPLE_DASHBOARD;
+        expect(shown).toEqual(parseDashboard(written).dashboard!.rows.map((r) => [r.title, r.panels.map((p) => p.id)]));
+        moves++;
+      }
+  expect(moves > 50).toBe(true);
+});
+
+test("a dragged edge snaps to whole columns and rows, within the dashboard", () => {
+  const at = { row: "", col: 12, span: 6, y: 0, height: 4 * 30 + 10 };
+  expect(draggedSize(at, 1200, 60, 40)).toEqual({ width: 7, height: 5 });
+  expect(draggedSize(at, 1200, 900, 0)).toEqual({ width: 12, height: 4 });
+  expect(draggedSize(at, 1200, -900, -900)).toEqual({ width: 2, height: 2 });
 });

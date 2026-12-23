@@ -40,9 +40,11 @@ function persist() {
   save("dashboards", dashboards());
 }
 
-export function saveDashboard(key: string | null, hcl: string, folder = currentFolder()): string {
+/** Saves a dashboard; without `folder`, one there already stays in its own and a new one goes to the folder open. */
+export function saveDashboard(key: string | null, hcl: string, folder?: string): string {
   const k = key ?? newKey();
-  const entry = { key: k, hcl, folder, updated: Date.now() };
+  const old = dashboards().find((d) => d.key === k);
+  const entry = { key: k, hcl, folder: folder ?? (old ? (old.folder ?? "") : currentFolder()), updated: Date.now() };
   dashboards.update((ds) => (ds.some((d) => d.key === k) ? ds.map((d) => (d.key === k ? entry : d)) : [...ds, entry]));
   persist();
   return k;
