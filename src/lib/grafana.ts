@@ -184,19 +184,26 @@ function builderOf(o: any, type: PanelType, title: string, notes: string[]): Que
   return checkBuilder(b).length ? null : b;
 }
 
+const noEquivalent = (title: string, ds: string) => `"${title}": a ${ds} query has no GreptimeDB equivalent here; rewrite it as SQL or PromQL`;
+
 function queriesOf(p: any, title: string, notes: string[], type: PanelType = "timeseries"): PanelQuery[] {
   const out: PanelQuery[] = [];
   for (const t of Array.isArray(p.targets) ? p.targets : []) {
     if (t?.hide) continue;
     const ds = datasourceType(t.datasource ?? p.datasource);
     const legend = typeof t.legendFormat === "string" && t.legendFormat && t.legendFormat !== "__auto" ? t.legendFormat : undefined;
+    // LogQL sits in `expr`, as PromQL does: only the datasource tells them apart.
+    if (/loki/.test(ds)) {
+      notes.push(noEquivalent(title, ds));
+      continue;
+    }
     const builder = t.editorType === "builder" ? builderOf(t.builderOptions, type, title, notes) : null;
     if (builder) out.push({ builder, legend });
     else if (typeof t.expr === "string" && t.expr.trim()) out.push({ promql: t.expr.trim(), legend });
     else if (typeof t.rawSql === "string" && t.rawSql.trim()) out.push({ sql: t.rawSql.trim(), legend });
     else if (typeof t.sql === "string" && t.sql.trim()) out.push({ sql: t.sql.trim(), legend });
     else if (typeof t.query === "string" && t.query.trim() && /select/i.test(t.query)) out.push({ sql: t.query.trim(), legend });
-    else if (/loki|elastic|influx|cloudwatch|tempo|jaeger/.test(ds)) notes.push(`"${title}": a ${ds} query has no GreptimeDB equivalent here; rewrite it as SQL or PromQL`);
+    else if (/elastic|influx|cloudwatch|tempo|jaeger/.test(ds)) notes.push(noEquivalent(title, ds));
     else if (t.expr !== undefined || t.rawSql !== undefined) notes.push(`"${title}": an empty query was left out`);
   }
   return out;
