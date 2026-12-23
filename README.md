@@ -124,8 +124,7 @@ interface {
 
 ## Run
 
-Needs [NSH](https://nsh.dev/docs/getting-started) 0.10.0+ and Rust to build nsh-o11y 0.4.1. From NSH 0.9, run `nsh upgrade`.
-The `--target` tests need NSH 0.10.1+: their hosts do not compile on 0.10.0.
+Needs [NSH](https://nsh.dev/docs/getting-started) 0.11.0+ and Rust to build nsh-o11y 0.5.0. From an older NSH, run `nsh upgrade`.
 For Web builds, run `rustup target add wasm32-unknown-unknown` and put a WebAssembly-capable `clang` and `llvm-ar` on `PATH` (Apple's `clang` has no WebAssembly target: use Homebrew's `llvm`). See the [NSH Web build requirements](https://nsh.dev/docs/web/).
 
 ```sh
