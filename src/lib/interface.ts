@@ -49,12 +49,12 @@ const DASHBOARD_REF = "dashboard:";
 /** The dashboard's id in a `dashboard:<id>` item, or null for a page. */
 export const dashboardOf = (ref: Ref) => (ref.startsWith(DASHBOARD_REF) ? ref.slice(DASHBOARD_REF.length) : null);
 
-const NAV_PAGES: Page[] = ["dashboards", "metrics", "logs", "traces", "tasks", "data"];
+const NAV_PAGES: Page[] = ["dashboards", "metrics", "logs", "traces", "sessions", "alerts", "tasks", "data"];
 
 export const DEFAULT_INTERFACE: InterfaceConfig = {
   home: "dashboards",
   sections: [
-    { title: "Observe", items: ["dashboards", "metrics", "logs", "traces"] },
+    { title: "Observe", items: ["dashboards", "metrics", "logs", "traces", "sessions", "alerts"] },
     { title: "Data tools", items: ["tasks", "data"] },
   ],
   light: {},
@@ -63,7 +63,7 @@ export const DEFAULT_INTERFACE: InterfaceConfig = {
 
 /** What the editor starts from: the built-in interface, written out. */
 export const INTERFACE_TEMPLATE = `# What the sidebar lists, the page GrepDash opens on, and its colors.
-# An item is a page (dashboards, metrics, logs, traces, tasks, data)
+# An item is a page (dashboards, metrics, logs, traces, sessions, alerts, tasks, data)
 # or one dashboard: "dashboard:service-overview".
 interface {
   home = "dashboards"
@@ -71,7 +71,7 @@ interface {
   # theme = { primary = "#14a37f", dark = { primary = "#2fc79d" } }
 
   section "Observe" {
-    items = ["dashboards", "metrics", "logs", "traces"]
+    items = ["dashboards", "metrics", "logs", "traces", "sessions", "alerts"]
   }
 
   section "Data tools" {

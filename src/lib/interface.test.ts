@@ -40,7 +40,7 @@ test("interface mistakes are reported on their lines", () => {
   color = "x"
   theme = { primry = "#fff", primary = "greenish", radius = "big" }
   section "A" {
-    items = ["logs", "settings", "alerts"]
+    items = ["logs", "settings", "billing"]
   }
   section "B" {
     items = ["logs"]
@@ -49,13 +49,13 @@ test("interface mistakes are reported on their lines", () => {
   }
 }`),
   ).toEqual([
-    '2: home must be dashboards, metrics, logs, traces, tasks, data, settings or "dashboard:<id>"',
+    '2: home must be dashboards, metrics, logs, traces, sessions, alerts, tasks, data, settings or "dashboard:<id>"',
     "3: unknown attribute color (home, theme or section blocks)",
     "4: theme: there is no color named primry",
     '4: theme: primary must be a color such as "#14a37f"',
     '4: theme: radius must be a length such as "8px"',
     '6: section "A": settings is always at the bottom of the sidebar; leave it out',
-    '6: section "A": "alerts" is not dashboards, metrics, logs, traces, tasks, data or "dashboard:<id>"',
+    '6: section "A": "billing" is not dashboards, metrics, logs, traces, sessions, alerts, tasks, data or "dashboard:<id>"',
     '9: section "B": logs is listed twice',
     '11: section "C": items must be a list of pages and dashboards',
   ]);
@@ -82,7 +82,7 @@ const listed = () => navSections().flatMap((s) => s.items);
 test("a change to the file shows; one with errors is reported and the last good interface stays", async () => {
   const file = fakeFile(null);
   await loadInterface();
-  expect(listed()).toEqual(["dashboards", "metrics", "logs", "traces", "tasks", "data"]);
+  expect(listed()).toEqual(["dashboards", "metrics", "logs", "traces", "sessions", "alerts", "tasks", "data"]);
 
   file.text = only("traces", "logs");
   await checkInterfaceFile();
@@ -118,7 +118,7 @@ test("saving refuses errors, reset sets the file aside, and it can be brought ba
   expect([file.text, listed()]).toEqual([only("logs"), ["logs"]]);
 
   await resetInterface();
-  expect([file.text, file.aside, listed().length, canRestore()]).toEqual([null, only("logs"), 6, true]);
+  expect([file.text, file.aside, listed().length, canRestore()]).toEqual([null, only("logs"), 8, true]);
   await restoreInterface();
   expect([file.text, listed()]).toEqual([only("logs"), ["logs"]]);
   await resetInterface();

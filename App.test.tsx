@@ -83,6 +83,72 @@ const SQL_ROUTES: [RegExp, (q: string) => unknown][] = [
     () => records([["ts", "TimestampMillisecond"], ["host", S], ["usage", "Float64"], ["anomaly_score", "Float64"]], [[now - 1000, "a", 98.5, 12.4], [now - 5000, "b", 0.2, 3.6]]),
   ],
   [
+    /FROM information_schema\.triggers/i,
+    () =>
+      records(
+        [["trigger_name", S], ["trigger_id", "UInt32"], ["raw_sql", S], ["interval", "Int64"], ["labels", S], ["annotations", S], ["for", "Int64"], ["keep_firing_for", "Int64"], ["channels", S]],
+        [["load1_monitor", 1024, "(SELECT host AS label_host, avg(load1) AS avg_load1 FROM public.load1 GROUP BY host HAVING avg(load1) > 10)", 60, '{"severity":"warning"}', '{"comment":"take a break"}', 180, 180, '[{"channel_type":{"Webhook":{"opts":{"timeout":"1m"},"url":"http://localhost:9093"}},"name":"alert_manager"}]']],
+      ),
+  ],
+  [
+    /FROM information_schema\.alerts/i,
+    () =>
+      records(
+        [["trigger_id", "UInt32"], ["trigger_name", S], ["labels", S], ["annotations", S], ["status", S], ["active_at", "TimestampMicrosecond"], ["fired_at", "TimestampMicrosecond"], ["resolved_at", "TimestampMicrosecond"], ["last_sent_at", "TimestampMicrosecond"]],
+        [
+          [1024, "load1_monitor", '{"alert_name":"load1_monitor","host":"shanghai2","severity":"warning"}', '{"avg_load1":"12.1"}', "FIRING", `${now - 240_000}000`, `${now - 60_000}000`, null, `${now - 60_000}000`],
+          [1024, "load1_monitor", '{"alert_name":"load1_monitor","host":"shanghai3","severity":"warning"}', '{"avg_load1":"11.5"}', "PENDING", `${now - 30_000}000`, null, null, null],
+        ],
+      ),
+  ],
+  [/^SELECT count\(\*\) AS lines\nFROM "app_logs"/i, () => records([["lines", "Int64"]], [[4]])],
+  [
+    /^DESC TABLE "opentelemetry_traces"/i,
+    () =>
+      records(
+        [["Column", S], ["Type", S], ["Key", S], ["Null", S], ["Default", S], ["Semantic Type", S]],
+        [
+          ["timestamp", "TimestampNanosecond", "PRI", "NO", "", "TIMESTAMP"],
+          ["duration_nano", "Int64", "", "YES", "", "FIELD"],
+          ["trace_id", S, "", "YES", "", "FIELD"],
+          ["span_status_code", S, "", "YES", "", "FIELD"],
+          ["service_name", S, "PRI", "YES", "", "TAG"],
+          ["span_attributes.http.status_code", "Int64", "", "YES", "", "FIELD"],
+          ["span_attributes.session.id", S, "", "YES", "", "FIELD"],
+          ["span_attributes.enduser.id", S, "", "YES", "", "FIELD"],
+        ],
+      ),
+  ],
+  [
+    /^SELECT "duration_nano", "span_status_code", "service_name"/i,
+    () =>
+      records(
+        [["duration_nano", "Int64"], ["span_status_code", S], ["service_name", S], ["span_attributes.http.status_code", "Int64"]],
+        [...Array.from({ length: 18 }, (_, i) => [1_000_000 + i, "STATUS_CODE_OK", i % 2 ? "cart" : "frontend", 200]), [900_000_000, "STATUS_CODE_ERROR", "payments", 500], [950_000_000, "STATUS_CODE_ERROR", "payments", 500]],
+      ),
+  ],
+  [
+    /^SELECT "span_attributes\.session\.id" AS session/i,
+    () =>
+      records(
+        [["session", S], ["started", "TimestampNanosecond"], ["ended", "TimestampNanosecond"], ["events", "Int64"], ["errors", "Int64"], ["traces", "Int64"], ["session_user", S]],
+        [["s1", `${now - 120_000}000000`, `${now - 60_000}000000`, 3, 1, 2, "ada@example.com"]],
+      ),
+  ],
+  [
+    /WHERE "span_attributes\.session\.id" = 's1'/i,
+    () =>
+      records(
+        [["timestamp", "TimestampNanosecond"], ["duration_nano", "Int64"], ["trace_id", S], ["span_id", S], ["parent_span_id", S], ["span_name", S], ["service_name", S], ["span_kind", S], ["span_status_code", S]],
+        [
+          [`${now - 120_000}000000`, 400_000_000, "t0", "e1", null, "documentLoad", "web", "SPAN_KIND_INTERNAL", "STATUS_CODE_OK"],
+          [`${now - 90_000}000000`, 30_000_000, "t9", "e2", null, "HTTP GET /api/cart", "web", "SPAN_KIND_CLIENT", "STATUS_CODE_OK"],
+          [`${now - 60_000}000000`, 50_000_000, "t1", "e3", null, "HTTP GET /checkout", "web", "SPAN_KIND_CLIENT", "STATUS_CODE_ERROR"],
+        ],
+      ),
+  ],
+  [/^SELECT "level" AS v, count\(\*\) AS n FROM "app_logs"/i, () => records([["v", S], ["n", "Int64"]], [["error", 1], ["info", 1]])],
+  [
     /^SELECT \* FROM "app_logs"/i,
     () =>
       records(
@@ -138,7 +204,7 @@ interface Seen {
 }
 
 /** A GreptimeDB on localhost:4000 that answers what the dashboard asks. */
-function greptime(seen: Seen = { sql: [], requests: [] }, extra: Record<string, unknown> = {}, hasPipelines = true) {
+function greptime(seen: Seen = { sql: [], requests: [] }, extra: Record<string, unknown> = {}, hasPipelines = true, noTriggers = false) {
   const sqlOf = (r: StubRequest) => new URLSearchParams(r.body ?? "").get("sql") ?? "";
   const log = (r: StubRequest) => {
     seen.requests.push(r);
@@ -151,6 +217,7 @@ function greptime(seen: Seen = { sql: [], requests: [] }, extra: Record<string, 
       const q = sqlOf(r);
       seen.sql.push(q);
       const route = SQL_ROUTES.find(([re]) => re.test(q));
+      if (noTriggers && /information_schema\.(triggers|alerts)/.test(q)) return { status: 400, body: { code: 4001, error: "Failed to plan SQL: Table not found: greptime.information_schema.triggers" } };
       const body: any = !hasPipelines && q.includes("table_name = 'pipelines'") ? records([["table_name", S]], []) : route ? route[1](q) : records([["a", "Int64"]], [[1]]);
       return { status: body.__status ?? 200, body };
     },
@@ -203,6 +270,26 @@ test("connects and shows the server version", async () => {
   await app.waitFor(CONNECTED);
   await app.waitFor("id:page-dashboards");
   expect(app.shows("id:nav-query")).toBe(false);
+});
+
+test("the SQL editor suggests columns and tables as they are typed", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size, storage: tabs("") });
+  await goToSql(app);
+  await app.waitFor("id:schema-tree");
+  await app.type("id:sql-editor", "");
+  const keys = async (text: string) => {
+    for (const k of text) {
+      await app.keyboard.press(k === " " ? "space" : k === "\n" ? "enter" : k);
+      await app.wait(20);
+    }
+  };
+  // Enter takes the suggestion while a word is unfinished, and is a new line after a whole one.
+  await keys("select us\n from cp\n\nwhere host\n");
+  await app.press("id:run");
+  await app.waitUntil(() => seen.sql.includes("select usage from cpu\nwhere host"));
+  // The list and the suggestions share one reading of the schema.
+  expect(seen.sql.filter((s) => /information_schema\.columns WHERE table_schema/.test(s)).length).toBe(1);
 });
 
 test("data tools are a task and one Data page with a tab each", async () => {
@@ -267,6 +354,118 @@ test("reads a logs table and opens a line", async () => {
   await app.press("id:nav-logs");
   await app.waitFor("id:log-mapping");
   expect(app.texts()).toContain("2 lines");
+});
+
+test("filters logs by a column's value, groups them into patterns and saves the search", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.press("id:nav-logs");
+  await app.waitFor("id:facet-level-error");
+  expect(app.texts()).toContain("level");
+  await app.press("id:facet-level-error");
+  await app.waitUntil(() => seen.sql.some((q) => q.includes(`AND "level" = 'error' ORDER BY "ts" DESC`)));
+  expect(app.value("id:log-search-text")).toBe('level:"error"');
+  await app.press("id:log-saved");
+  await app.press("id:menu-save");
+  await app.waitUntil(() => !!app.storage()["grepdash.savedSearches"]);
+  expect(JSON.parse(app.storage()["grepdash.savedSearches"])[0]).toMatchObject({ name: 'app_logs: level:"error"', table: "app_logs", range: "1h" });
+  await app.press("id:facet-out-level-error");
+  await app.waitUntil(() => seen.sql.some((q) => q.includes(`AND ("level" <> 'error' OR "level" IS NULL) ORDER BY`)));
+  await app.press("id:log-view-patterns");
+  await app.waitFor("id:log-patterns");
+  expect(app.texts()).toContain("GET /api/cart <*>");
+  expect(app.texts()).toContain("payment gateway timeout");
+  await app.press("label:1 lines: payment gateway timeout");
+  await app.waitUntil(() => seen.sql.some((q) => q.includes(`"message" ILIKE '%payment gateway timeout%'`)));
+  await app.type("id:log-search-text", "(oops");
+  await app.press("id:log-search");
+  await app.waitFor("id:error");
+  expect(app.texts()).toContain("A ( is never closed");
+});
+
+test("compares the slowest spans with the rest and filters by what sets them apart", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.press("id:nav-traces");
+  await app.waitFor("id:trace-count");
+  await app.press("id:trace-deltas");
+  await app.waitFor("id:delta-attribute");
+  expect(app.texts()).toContain("What sets the slowest 5% (900ms or longer) apart");
+  expect(app.texts()).toContain("Selected · 2");
+  expect(app.texts()).toContain("The rest · 18");
+  expect(app.texts()).toContain("span_attributes.http.status_code");
+  expect(app.texts()).toContain("differs by 100%");
+  await app.press("id:delta-in-span_attributes.http.status_code-500");
+  await app.waitUntil(() => seen.sql.some((q) => q.startsWith('SELECT "duration_nano"') && q.includes(`AND ("span_attributes.http.status_code" = 500) ORDER BY`)));
+  expect(app.value("id:trace-where")).toBe(`"span_attributes.http.status_code" = 500`);
+});
+
+test("lists client sessions, shows what happened in one and opens an event's trace", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.press("id:nav-sessions");
+  await app.waitFor("id:session-detail");
+  expect(app.texts()).toContain("1 session");
+  expect(app.texts()).toContain("ada@example.com");
+  await app.waitUntil(() => app.texts().includes("2 of 3 events"));
+  expect(app.texts()).toContain("documentLoad");
+  expect(app.texts()).not.toContain("HTTP GET /api/cart");
+  await app.press("id:session-show-all");
+  await app.waitUntil(() => app.texts().includes("3 of 3 events"));
+  await app.press("id:session-tab-replay");
+  await app.waitFor("id:session-no-replay");
+  await app.press("id:session-tab-events");
+  await app.press("label:error: HTTP GET /checkout");
+  await app.waitFor("id:waterfall");
+});
+
+test("adds the Services dashboard from the presets", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.press("id:dash-preset");
+  await app.press("id:menu-services");
+  await app.waitUntil(() => seen.sql.some((q) => q.includes("approx_percentile_cont(duration_nano, 0.95)") && q.includes("service_name")));
+  expect(app.texts()).toContain("Operations: the busiest first");
+  expect(seen.sql.some((q) => q.includes("$"))).toBe(false);
+});
+
+test("lists alerts by state, and makes one from a log search", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.press("id:nav-alerts");
+  await app.waitFor("id:alert-detail");
+  expect(app.texts()).toContain("1 firing  ·  1 pending  ·  1 alert rule");
+  expect(app.texts()).toContain("host=shanghai2");
+  expect(app.texts()).toContain("alert_manager → http://localhost:9093");
+  expect(app.texts()).toContain("SELECT host AS label_host, avg(load1) AS avg_load1 FROM public.load1 GROUP BY host HAVING avg(load1) > 10");
+
+  await app.press("id:nav-logs");
+  await app.waitFor("id:log-mapping");
+  await app.type("id:log-search-text", "timeout level:error");
+  await app.press("id:log-saved");
+  await app.press("id:menu-alert");
+  await app.waitFor("id:alert-form");
+  expect(app.value("id:alert-name")).toBe("app_logs_alert");
+  await app.press("id:alert-try");
+  await app.waitFor("id:alert-tried");
+  expect(app.texts()).toContain("1 row now: it would be an alert.");
+  await app.type("id:alert-webhook-url", "http://am:9093");
+  await app.press("id:alert-create");
+  await app.waitUntil(() => seen.sql.some((q) => q.startsWith('CREATE TRIGGER "app_logs_alert"')));
+  const created = seen.sql.find((q) => q.startsWith("CREATE TRIGGER"))!;
+  expect(created).toContain(`"message" ILIKE '%timeout%' AND "level" = 'error'`);
+  expect(created).toContain(`WEBHOOK "alertmanager" URL 'http://am:9093'`);
+  await app.waitFor("id:alert-detail");
+
+  await app.press("id:alert-drop");
+  await app.waitUntil(() => app.dialogs().length === 1);
+});
+
+test("says so when the database has no triggers", async () => {
+  const app = await open("./App.tsx", { network: greptime({ sql: [], requests: [] }, {}, true, true), ...size });
+  await app.press("id:nav-alerts");
+  await app.waitFor("id:alerts-unsupported");
+  expect(app.shows("id:alert-new")).toBe(false);
 });
 
 test("finds traces and opens the slowest failure", async () => {

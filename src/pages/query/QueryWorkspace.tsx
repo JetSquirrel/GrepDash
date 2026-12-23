@@ -1,11 +1,13 @@
 import { cleanup, computed, effect, host, keymap, List, Scroll, signal, Text, untracked, View } from "nsh";
-import { Editor, ResizablePanel, ResizablePanelGroup, type EditorRef } from "nsh/base";
+import { Editor, ResizablePanel, ResizablePanelGroup, type EditorCompletionRequest, type EditorRef } from "nsh/base";
 import { TimeSeriesChart } from "nsh-o11y";
 import { errorMessage, quoteIdent, sql, type Records, type SqlOutput, type SqlResult } from "../../lib/greptime";
 import { chartFromRecords, formatAgo, formatDuration } from "../../lib/results";
+import { completeSql } from "../../lib/sqlComplete";
 import { dataView, prefs, takeIntent } from "../../state/app";
 import { connection } from "../../state/connection";
 import { activeTab, activeTabId, addHistory, clearHistory, closeTab, history, newTab, selectTab, setTabSql, tabs } from "../../state/queries";
+import { loadSchema, schemaColumns, schemaTables, useSchema } from "../../state/schema";
 import { Icon } from "../../ui/icons";
 import { Button, EmptyState, ErrorBox, Segmented, Spinner, TabBar } from "../../ui/kit";
 import { ExportMenu, ResultTable } from "../../ui/ResultTable";
@@ -24,6 +26,11 @@ function selectedText(text: string, sel: { anchor: { line: number; column: numbe
   return a === b ? "" : text.slice(Math.min(a, b), Math.max(a, b));
 }
 
+const positionAt = (text: string, offset: number) => {
+  const lines = text.slice(0, offset).split("\n");
+  return { line: lines.length - 1, column: lines[lines.length - 1].length };
+};
+
 const isPlan = (o: SqlOutput | null) => o?.kind === "records" && o.columns.some((c) => c.name === "plan") && o.columns.length <= 3;
 
 export function QueryWorkspace() {
@@ -36,6 +43,18 @@ export function QueryWorkspace() {
   const showSide = signal(false);
   let editor: EditorRef | undefined;
   let controller: AbortController | undefined;
+  useSchema();
+
+  const suggest = (e: EditorCompletionRequest) => {
+    const text = activeTab().sql;
+    const items = completeSql(text, e.offset, { database: connection().database, tables: schemaTables().map((t) => t.name), columns: schemaColumns() });
+    // Incomplete, so every key asks again: a word typed to its end closes the list.
+    editor?.presentCompletions(
+      e.id,
+      items.map(({ start, end, ...item }) => ({ ...item, range: { start: positionAt(text, start), end: positionAt(text, end) } })),
+      true,
+    );
+  };
 
   const run = async (mode: "run" | "explain" | "analyze" = "run", query?: string) => {
     const all = query ?? activeTab().sql;
@@ -61,6 +80,7 @@ export function QueryWorkspace() {
       const last = r.outputs[r.outputs.length - 1] ?? null;
       view.set(isPlan(last) ? "plan" : view() === "plan" ? "table" : view());
       addHistory({ sql: text, at: started, ms: r.executionMs, ok: true, database: c.database });
+      if (/^\s*(create|drop|alter)\b/im.test(text)) void loadSchema();
     } catch (e) {
       const msg = errorMessage(e);
       error.set(msg);
@@ -161,6 +181,9 @@ export function QueryWorkspace() {
         value={activeTab().sql}
         onChange={(e) => setTabSql(activeTabId(), e.value)}
         placeholder="SELECT …"
+        completion
+        completionTriggerCharacters={["."]}
+        onCompletionRequest={suggest}
         softWrap={compactWorkspace()}
         fontSize={13}
         style={{ flex: 1 }}

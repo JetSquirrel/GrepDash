@@ -197,7 +197,7 @@ test("logs: a search that finds fewer lines than are shown lists them", async ()
   const app = await start(() => 0);
   await app.press("id:nav-logs");
   await app.waitFor("text:app_logs 3");
-  await app.type("id:log-search-text", "just one");
+  await app.type("id:log-search-text", '"just one"');
   await app.submit("id:log-search-text");
   await app.waitUntil(() => logLines(app).length === 1);
   expect(logLines(app)).toEqual(["app_logs 1"]);

@@ -1,7 +1,8 @@
 import { Clipboard, computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { DataTable, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { ServiceMap, TraceModel, TraceWaterfall, type Span } from "nsh-o11y";
-import { errorMessage, tables } from "../lib/greptime";
+import { deltaColumns, deltaCondition, deltaSampleSql, eventDeltas, quantile, type DeltaAttribute, type Deltas, type DeltaValue } from "../lib/deltas";
+import { describe, errorMessage, isNumericType, sql, tables, type Records } from "../lib/greptime";
 import { latest } from "../lib/latest";
 import { formatAgo, formatDateTime, formatDuration } from "../lib/results";
 import { getTrace, recentSpans, searchTraces, traceOperations, traceSearchSql, traceServices, TRACES_TABLE, type TraceSummary } from "../lib/traces";
@@ -32,7 +33,12 @@ export function TracesPage() {
   const spans = signal<Span[]>([]);
   const traceLoading = signal(false);
   const span = signal<Span | null>(null);
-  const mode = signal<"waterfall" | "map">("waterfall");
+  const mode = signal<"waterfall" | "map" | "deltas">("waterfall");
+  const deltas = signal<Deltas | null>(null);
+  /** Which spans the comparison selected, in words. */
+  const deltaWhat = signal("");
+  const deltaLoading = signal(false);
+  let numericColumns = new Set<string>();
   const mapTraces = signal<Span[][]>([]);
   const searched = signal(false);
   const showDetail = signal(false);
@@ -41,6 +47,7 @@ export function TracesPage() {
   const beginSearch = latest();
   const beginOpen = latest();
   const beginMap = latest();
+  const beginDeltas = latest();
   const beginDatabase = latest();
   const beginOperations = latest();
 
@@ -103,6 +110,136 @@ export function TracesPage() {
       if (current()) error.set(errorMessage(e));
     }
   };
+
+  /** How many of the newest spans the comparison reads. */
+  const DELTA_SAMPLE = 20_000;
+
+  /**
+   * Compares some spans with the rest of those the filters pick: the failed ones when Errors is chosen,
+   * those at least "min ms" long when that is set, else the slowest 5%.
+   */
+  const showDeltas = async () => {
+    const current = beginDeltas();
+    showDetail.set(true);
+    mode.set("deltas");
+    deltaLoading.set(true);
+    error.set(null);
+    try {
+      const c = connection();
+      const cols = await describe(c, c.database, TRACES_TABLE);
+      numericColumns = new Set(cols.filter((x) => isNumericType(x.type)).map((x) => x.name));
+      const r = await sql(c, deltaSampleSql({ service: service(), operation: operation(), where: where(), sinceSeconds: rangeSeconds(range()), limit: DELTA_SAMPLE }, deltaColumns(cols)));
+      if (!current()) return;
+      const out = r.outputs.find((o): o is Records => o.kind === "records");
+      const names = out?.columns.map((x) => x.name) ?? [];
+      const rows = out?.rows ?? [];
+      const di = names.indexOf("duration_nano");
+      const si = names.indexOf("span_status_code");
+      let attributes = deltaColumns(cols);
+      let picked: (row: unknown[]) => boolean;
+      if (status() === "error") {
+        picked = (row) => row[si] === "STATUS_CODE_ERROR";
+        attributes = attributes.filter((a) => a !== "span_status_code");
+        deltaWhat.set("failed spans");
+      } else if (Number(minMs()) > 0) {
+        const least = Number(minMs()) * 1e6;
+        picked = (row) => Number(row[di]) >= least;
+        deltaWhat.set(`spans of ${formatDuration(Number(minMs()))} or longer`);
+      } else {
+        const p95 = quantile(rows.map((row) => Number(row[di]) || 0), 0.95);
+        picked = (row) => Number(row[di]) >= p95;
+        deltaWhat.set(rows.length ? `the slowest 5% (${formatDuration(p95 / 1e6)} or longer)` : "the slowest 5%");
+      }
+      deltas.set(eventDeltas(names, rows, picked, attributes));
+    } catch (e) {
+      if (current()) error.set(errorMessage(e));
+    } finally {
+      if (current()) deltaLoading.set(false);
+    }
+  };
+  /** Narrows the search and the comparison to the spans with (or without) a value. */
+  const filterBy = (name: string, value: string | null, exclude: boolean) => {
+    const cond = deltaCondition(name, value, exclude, numericColumns.has(name));
+    where.set(where().trim() ? `${where().trim()} AND ${cond}` : cond);
+    void showDeltas();
+    void search();
+  };
+  const percent = (share: number) => (share > 0 && share < 0.01 ? "<1%" : `${Math.round(share * 100)}%`);
+  const shareBar = (share: number, color: string) => (
+    <View class="flex-row items-center" style={{ gap: 5, width: 118 }}>
+      <View class="rounded bg-muted" style={{ flex: 1, height: 8 }}>
+        <View class={`rounded ${color}`} style={{ width: `${Math.max(share > 0 ? 2 : 0, Math.round(share * 100))}%`, height: 8 }} />
+      </View>
+      <Text class="font-mono text-xs text-muted-foreground" style={{ width: 34, textAlign: "right" }}>
+        {percent(share)}
+      </Text>
+    </View>
+  );
+  const deltaValueRow = (a: () => DeltaAttribute, v: () => DeltaValue) => (
+    <View class="flex-row items-center" style={{ gap: 8, minHeight: 26 }}>
+      <Text class={`font-mono text-xs ${v().value == null ? "text-muted-foreground" : "text-foreground"}`} style={{ flex: 1, numberOfLines: 1 }}>
+        {v().value ?? "(none)"}
+      </Text>
+      {shareBar(v().selected, "bg-warning")}
+      {shareBar(v().background, "bg-primary")}
+      <Button icon="plus" size="sm" variant="ghost" hint="Only spans with this value" onPress={() => filterBy(a().name, v().value, false)} testID={`delta-in-${a().name}-${v().value ?? "none"}`} />
+      <Button icon="minus" size="sm" variant="ghost" hint="Leave out spans with this value" onPress={() => filterBy(a().name, v().value, true)} testID={`delta-out-${a().name}-${v().value ?? "none"}`} />
+    </View>
+  );
+  const deltaView = () => (
+    <View style={{ flex: 1, padding: 12, gap: 8 }} testID="deltas">
+      <View class="flex-row flex-wrap items-center" style={{ gap: 10 }}>
+        <Text class="text-sm font-medium text-foreground" style={{ flex: 1, minWidth: 200 }} testID="deltas-title">
+          {deltas() ? `What sets ${deltaWhat()} apart` : "Comparing spans…"}
+        </Text>
+        {deltas() ? (
+          <View class="flex-row items-center" style={{ gap: 10 }}>
+            <View class="flex-row items-center" style={{ gap: 5 }}>
+              <View class="rounded bg-warning" style={{ width: 10, height: 10 }} />
+              <Text class="text-xs text-muted-foreground">{`Selected · ${deltas()!.selected.toLocaleString()}`}</Text>
+            </View>
+            <View class="flex-row items-center" style={{ gap: 5 }}>
+              <View class="rounded bg-primary" style={{ width: 10, height: 10 }} />
+              <Text class="text-xs text-muted-foreground">{`The rest · ${deltas()!.background.toLocaleString()}`}</Text>
+            </View>
+          </View>
+        ) : null}
+        <Button icon="refresh" size="sm" variant="ghost" hint="Compare again" busy={deltaLoading()} onPress={() => void showDeltas()} testID="deltas-reload" />
+        <Button label="Back to trace" size="sm" variant="ghost" onPress={() => mode.set("waterfall")} />
+      </View>
+      {!deltas() ? (
+        <Loading label="Reading the newest spans…" />
+      ) : !deltas()!.selected || !deltas()!.background ? (
+        <EmptyState
+          icon="chart"
+          title={!deltas()!.selected ? "No spans to set apart" : "Every span is selected"}
+          hint="The comparison needs spans on both sides. Choose Errors, or set min ms, to say which spans to explain; with neither, it takes the slowest 5%."
+          testID="deltas-empty"
+        />
+      ) : !deltas()!.attributes.length ? (
+        <EmptyState icon="chart" title="Nothing sets them apart" hint="Every attribute has the same values among the selected spans as among the rest." testID="deltas-same" />
+      ) : (
+        <Scroll style={{ flex: 1 }} contentStyle={{ gap: 10 }}>
+          <Text class="text-xs text-muted-foreground">{`Of the newest ${(deltas()!.selected + deltas()!.background).toLocaleString()} spans the filters pick. The attributes whose values differ most come first.`}</Text>
+          <Each of={deltas()!.attributes} key={(a) => a.name}>
+            {(a) => (
+              <View class="rounded-md border border-border" style={{ padding: 10, gap: 2 }} testID="delta-attribute">
+                <View class="flex-row items-center" style={{ gap: 8, paddingBottom: 2 }}>
+                  <Text class="font-mono text-xs font-semibold text-foreground" style={{ flex: 1, numberOfLines: 1 }}>
+                    {a().name}
+                  </Text>
+                  <Badge label={`differs by ${percent(a().score)}`} tone={a().score >= 0.3 ? "warning" : "neutral"} />
+                </View>
+                <Each of={a().values} key={(v) => String(v.value)}>
+                  {(v) => deltaValueRow(a, v)}
+                </Each>
+              </View>
+            )}
+          </Each>
+        </Scroll>
+      )}
+    </View>
+  );
 
   effect(() => {
     dbVersion();
@@ -228,6 +365,7 @@ export function TracesPage() {
         <TextField value={traceIdInput()} onChange={(v) => traceIdInput.set(v)} onSubmit={() => { if (traceIdInput().trim()) { showDetail.set(true); void open(traceIdInput().trim()); } }} placeholder="Go to trace ID…" icon="link" mono width={compactWorkspace() ? 160 : 260} testID="trace-id" />
         </> : null}
         <Button label="Service map" icon="map" variant={mode() === "map" ? "secondary" : "ghost"} active={mode() === "map"} onPress={() => void showMap()} testID="trace-map" />
+        <Button label="Compare" icon="chart" variant={mode() === "deltas" ? "secondary" : "ghost"} active={mode() === "deltas"} hint="What sets the slow or failed spans apart from the rest" onPress={() => void showDeltas()} testID="trace-deltas" />
         <Button
           icon="query"
           variant="ghost"
@@ -291,6 +429,8 @@ export function TracesPage() {
                   <Loading label="Building the map…" />
                 )}
               </View>
+            ) : mode() === "deltas" ? (
+              deltaView()
             ) : traceLoading() ? (
               <Loading label="Loading trace…" />
             ) : !summary() ? (

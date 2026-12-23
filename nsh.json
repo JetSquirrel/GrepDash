@@ -10,6 +10,7 @@
     "application": true,
     "network": { "hosts": ["*"] },
     "openUrl": { "schemes": ["https"] },
+    "webview": { "hosts": ["cdn.jsdelivr.net"] },
     "clipboard": true,
     "fs": { "read": ["${dataDir}"], "write": ["${dataDir}"] },
     "process": {

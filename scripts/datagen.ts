@@ -199,8 +199,14 @@ function makeTrace(startMs: number): SpanSpec[] {
     });
     return spanId;
   };
+  // A browser session: one of six people, a new session every 10 minutes. The page's own spans carry it.
+  const person = Math.floor(rnd() * 6);
+  const session: Attr[] = [["session.id", `s${Math.floor(startMs / 600_000).toString(16)}${person}`.padEnd(16, "0")], ["enduser.id", `user-${person + 1}@example.com`]];
+  if (rnd() < 0.25) add("web", "documentLoad", 1, undefined, -400, 350 + rnd() * 600, false, [...session, ["location.href", `https://shop.example.com${route.replace("/api", "")}`]]);
+  if (rnd() < 0.6) add("web", `click ${pick(["Add to cart", "Checkout", "Sign in", "Search"])}`, 1, undefined, -40, 2, false, session);
   const total = 30 + rnd() * 200 + (failing ? 1500 : 0);
-  const root = add("frontend", `HTTP GET ${route}`, 2, undefined, 0, total, failing, [
+  const page = add("web", `HTTP GET ${route}`, 3, undefined, -5, total + 10, failing, [...session, ["http.method", "GET"], ["http.url", `https://shop.example.com${route}`]]);
+  const root = add("frontend", `HTTP GET ${route}`, 2, page, 0, total, failing, [
     ["http.method", "GET"],
     ["http.route", route],
     ["http.status_code", failing ? 500 : 200],
