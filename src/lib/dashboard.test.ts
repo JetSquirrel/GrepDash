@@ -209,6 +209,25 @@ test("a Grafana dashboard imports: panels, rows, grid, legends, units, threshold
   expect(parseDashboard(dashboardToHcl(d)).errors).toEqual([]);
 });
 
+test("a Loki query is left out with a note, not read as PromQL", () => {
+  const loki = { type: "loki", uid: "l" };
+  const prometheus = { type: "prometheus", uid: "p" };
+  const r = importGrafana(
+    JSON.stringify({
+      title: "Loki",
+      panels: [
+        { type: "logs", title: "Errors", datasource: loki, targets: [{ expr: '{job="api"} |= "error"', queryType: "range" }] },
+        { type: "timeseries", title: "Error rate", datasource: loki, targets: [{ datasource: loki, expr: 'sum(rate({job="api"} |= "error" [5m]))' }] },
+        // A mixed panel keeps its other queries.
+        { type: "timeseries", title: "Mixed", datasource: { type: "datasource", uid: "-- Mixed --" }, targets: [{ datasource: loki, expr: 'rate({job="api"}[5m])' }, { datasource: prometheus, expr: "up" }] },
+      ],
+    }),
+  );
+  expect(r.panels).toEqual({ converted: 1, skipped: 2 });
+  expect(r.dashboard.rows.flatMap((x) => x.panels.map((p) => [p.title, p.queries]))).toEqual([["Mixed", [{ promql: "up", legend: undefined }]]]);
+  expect(r.notes).toEqual(["Errors", "Error rate", "Mixed"].map((t) => `"${t}": a loki query has no GreptimeDB equivalent here; rewrite it as SQL or PromQL`));
+});
+
 test("Grafana's relative ranges map to the nearest offered", () => {
   expect(grafanaRange("now-1h")).toBe("1h");
   expect(grafanaRange("now-2h")).toBe("3h");
