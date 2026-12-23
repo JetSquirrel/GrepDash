@@ -21,6 +21,7 @@ const ICONS = {
   play: "M7 4.5v15l12.5-7.5L7 4.5z",
   stop: rect(6, 6, 12, 12, 1.5),
   plus: "M12 5v14 M5 12h14",
+  minus: "M5 12h14",
   x: "M6 6l12 12 M18 6L6 18",
   search: `${circle(11, 11, 7)} M20 20l-4-4`,
   refresh: "M20 12a8 8 0 1 1-2.35-5.65L20 8.5 M20 3.5v5h-5",

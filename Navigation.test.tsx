@@ -19,7 +19,7 @@ const size = { width: 1400, height: 900 };
 /** As in the bad case: macOS (a mouse to hover with), and no response listed for any request, so every call to GreptimeDB fails as with nothing on :4000. */
 const unreachable = { platform: "macos" as const, network: {} };
 
-const OBSERVE = ["dashboards", "metrics", "logs", "traces"] as const;
+const OBSERVE = ["dashboards", "metrics", "logs", "traces", "sessions", "alerts"] as const;
 const TOOLS = ["tasks", "data"] as const;
 const ROWS = [...OBSERVE, ...TOOLS, "settings"] as const;
 type Row = (typeof ROWS)[number];
@@ -44,7 +44,7 @@ test("bad case: the sidebar navigates while GreptimeDB is unreachable, and the h
   const app = await open("./App.tsx", { ...unreachable, ...size });
   await app.waitFor("text:Disconnected");
   expectOn(app, "dashboards");
-  for (const id of ["metrics", "logs", "traces", "tasks", "data", "settings", "dashboards"] as const) await go(app, id);
+  for (const id of ["metrics", "logs", "traces", "sessions", "alerts", "tasks", "data", "settings", "dashboards"] as const) await go(app, id);
 });
 
 test("bad case: after the status opens Settings, the sidebar still navigates and Settings is the only row highlighted", async () => {

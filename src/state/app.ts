@@ -1,7 +1,7 @@
 import { setColorScheme, signal } from "nsh";
 import { load, save } from "./store";
 
-export type Page = "dashboards" | "metrics" | "logs" | "traces" | "tasks" | "data" | "settings";
+export type Page = "dashboards" | "metrics" | "logs" | "traces" | "sessions" | "alerts" | "tasks" | "data" | "settings";
 
 export const page = signal<Page>("dashboards");
 /** The tab of the Data page: browse tables, SQL, write data, pipelines or flows. */
@@ -65,6 +65,8 @@ export interface Intent {
   table?: string;
   pipeline?: string;
   flow?: string;
+  /** A new alert to start with: its name and query. */
+  alert?: { name: string; query: string };
 }
 
 export const intent = signal<Intent>({ n: 0 });
@@ -99,6 +101,12 @@ export function openFlow(flow: string) {
   intent.set({ n: ++intentN, flow });
   dataView.set("flows");
   page.set("data");
+}
+
+/** Opens the Alerts page on a new alert with this query. */
+export function openNewAlert(name: string, query: string) {
+  intent.set({ n: ++intentN, alert: { name, query } });
+  page.set("alerts");
 }
 
 const taken = new Set<number>();

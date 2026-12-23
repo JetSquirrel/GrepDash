@@ -1,8 +1,10 @@
 import { keymap, mount, signal, View } from "nsh";
+import { AlertsPage } from "./src/pages/AlertsPage";
 import { DashboardsPage } from "./src/pages/dashboards/DashboardsPage";
 import { DataPage } from "./src/pages/DataPage";
 import { LogsPage } from "./src/pages/LogsPage";
 import { MetricsPage } from "./src/pages/MetricsPage";
+import { SessionsPage } from "./src/pages/SessionsPage";
 import { SettingsPage } from "./src/pages/SettingsPage";
 import { TasksPage } from "./src/pages/tasks/TasksPage";
 import { TracesPage } from "./src/pages/TracesPage";
@@ -19,6 +21,7 @@ import { loadInterface, openHome, resetInterface, watchInterface } from "./src/s
 import { autoStartLocal, loadLocalDb } from "./src/state/localdb";
 import { loadMcp } from "./src/state/mcpsetup";
 import { loadQueries } from "./src/state/queries";
+import { loadSavedSearches } from "./src/state/savedSearches";
 import { Loading } from "./src/ui/kit";
 import { phoneLayout } from "./src/ui/layout";
 
@@ -32,6 +35,10 @@ function renderPage() {
       return <LogsPage />;
     case "traces":
       return <TracesPage />;
+    case "sessions":
+      return <SessionsPage />;
+    case "alerts":
+      return <AlertsPage />;
     case "tasks":
       return <TasksPage />;
     case "data":
@@ -44,7 +51,7 @@ function renderPage() {
 function App() {
   const ready = signal(false);
   keymap.bind(RESET_KEYS, () => void resetInterface(), { when: "always", overFocused: true });
-  Promise.all([loadPrefs(), loadConnections(), loadQueries(), loadDashboards(), loadDrafts(), loadLocalDb(), loadMcp(), loadInterface()]).then(async () => {
+  Promise.all([loadPrefs(), loadConnections(), loadQueries(), loadSavedSearches(), loadDashboards(), loadDrafts(), loadLocalDb(), loadMcp(), loadInterface()]).then(async () => {
     openHome();
     watchInterface();
     ready.set(true);

@@ -21,12 +21,14 @@ export const PAGE_TITLES: Record<Page, string> = {
   metrics: "Metrics",
   logs: "Logs",
   traces: "Traces",
+  sessions: "Sessions",
+  alerts: "Alerts",
   tasks: "Start a task",
   data: "Data",
   settings: "Settings",
 };
 
-const PAGE_ICONS: Record<Page, IconName> = { dashboards: "chart", metrics: "metrics", logs: "logs", traces: "traces", tasks: "play", data: "database", settings: "settings" };
+const PAGE_ICONS: Record<Page, IconName> = { dashboards: "chart", metrics: "metrics", logs: "logs", traces: "traces", sessions: "monitor", alerts: "alert", tasks: "play", data: "database", settings: "settings" };
 
 /** What the sidebar and the title call a page or a dashboard. */
 export const refLabel = (ref: Ref) => dashboardTitle(ref) ?? PAGE_TITLES[ref as Page] ?? ref;
