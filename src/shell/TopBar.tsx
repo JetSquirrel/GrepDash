@@ -5,7 +5,8 @@ import { page, setPrefs } from "../state/app";
 import { activeProfile, checkConnection, connection, databaseList, profiles, setDatabase, status, useProfile } from "../state/connection";
 import { Icon, Logo } from "../ui/icons";
 import { Button, StatusDot, WithHint } from "../ui/kit";
-import { PAGE_TITLES } from "./Sidebar";
+import { activeRef } from "../state/interface";
+import { refLabel } from "./Sidebar";
 import { phoneLayout } from "../ui/layout";
 
 function Chip(props: { icon: "database" | "server"; label: string; detail?: string; testID: string }) {
@@ -39,7 +40,7 @@ export function TopBar() {
     <View class="flex-row items-center border-b border-border bg-background" style={{ height: 52, paddingHorizontal: phoneLayout() ? 10 : 16, gap: phoneLayout() ? 5 : 10 }} testID="topbar">
       {phoneLayout() ? <Logo size={22} /> : null}
       <Text class="text-base font-semibold text-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1 }} testID="page-title">
-        {PAGE_TITLES[page()]}
+        {refLabel(activeRef())}
       </Text>
       <WithHint hint={statusDetail()}>
         <View

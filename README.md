@@ -17,7 +17,7 @@ does for day-to-day work, over the same HTTP API.
 | **Traces** | Search `opentelemetry_traces` by service, operation, duration, status and span attributes; waterfall with critical path, span attributes and events; service map; jump to the trace's logs |
 | **Start a task** | Task templates built from reusable steps. **Import JSON logs**: paste or open records, map fields, parse the timestamp, choose the target table. Mapped rows appear as you edit. Failing values name their record and field and can be corrected in place. **Preview** runs GreptimeDB's pipeline dry run and writes nothing; **Write these records** saves the generated pipeline, writes one batch, then offers to open the table. **Aggregate over time**: source table, time column, window, grouping, aggregate and result table. Preview a bounded query; **Create continuous aggregation** is the only action that creates a Flow. **Browse a table**: columns, filters and a row limit, then **Continue in SQL**. Three more follow posts on the GreptimeDB blog, each linked from its card. **Find anomalies** ([scoring functions](https://greptime.com/blogs/2026-06-03-greptimedb-anomaly-detection-functions.html)): score a numeric column per series with `anomaly_score_mad`, `anomaly_score_zscore` or `anomaly_score_iqr` over a window, then list the values above a threshold. **Search logs** ([Loki migration](https://greptime.com/blogs/2026-07-23-from-loki-to-greptimedb-dual-write-migration.html)): whole words with `matches_term` (with the DDL to add a full-text index) or substrings with `LIKE`, ignoring case or not, plus tag filters over a bounded time range. **Set data retention** ([TTL per database](https://greptime.com/blogs/2026-10-19-satellite-rd-influxdb-to-greptimedb.html)): reads a table's or database's TTL with `SHOW CREATE`, then sets or unsets it after a confirmation that says what will be deleted. Every task shows its steps as a connected sequence. Selecting a step shows its settings and its sample input and output. **Insert** adds a compatible module between steps. Drag a step's handle, or use its up and down buttons or Alt+↑/↓, to reorder it. Optional steps can be removed. A move that would put a step before a field it needs is refused, names that field and keeps the previous order |
 | **Data** | One page, a tab each. **Tables**: browse tables, inspect columns and DDL. **SQL**: run a selection, explain a query, or revisit history; queries from Logs, Traces, Write and Flows open here, and results include sortable rows, time-series charts, and CSV / TSV / JSON / Markdown export. **Write**: InfluxDB line protocol (any precision), logs through a pipeline (NDJSON / JSON / text), from a file or pasted. **Pipelines**: list, YAML editor, save a new version, delete, dry-run on sample data. **Flows**: list, definition, sink, flush, drop, new-flow template. A task's result buttons open the matching tab |
-| **Settings** | Several connections (URL, database, Basic auth, timezone; password kept only when asked), theme, preview size, and setup for AI assistants: install the [MCP server](#mcp-server) and copy the setup for Claude Code or a JSON config |
+| **Settings** | Several connections (URL, database, Basic auth, timezone; password kept only when asked), theme, preview size, the [interface](#your-own-interface) (sidebar, home page, colors), and setup for AI assistants: install the [MCP server](#mcp-server) and copy the setup for Claude Code or a JSON config |
 
 Also: light / dark / system theme, collapsible sidebar, database and connection switchers in the top bar,
 toasts, keyboard shortcuts (`Ctrl/Cmd+Enter` run, `Ctrl/Cmd+Shift+Enter` explain, `Ctrl/Cmd+T` new tab).
@@ -100,6 +100,27 @@ panel "cpu" {
 Beside `values`, `query` (SQL) and `promql` (`label_values(…)`), a variable can list `databases = true` (system schemas left out), `tables = true`, `columns = "table"`, or a column's distinct values with `table = "host_stats"` and `column = "host"`.
 
 **Grafana import** turns a dashboard's JSON model into this HCL: panel types, grid sizes, rows (collapsed ones too), PromQL and SQL targets, legends, units, min/max, thresholds, custom / query / constant variables, time range and refresh. Dashboards made with the GreptimeDB Grafana datasource keep their builder queries as `builder` blocks and their guided variables (databases, tables, columns, column values). A builder query that ORs filters is imported as its raw SQL. The import lists what it couldn't carry over (Loki or Elasticsearch queries, plugin panels, annotations, links).
+
+## Your own interface
+
+What the sidebar lists, the page GrepDash opens on, and its colors are one HCL file, edited in **Settings → Interface**:
+
+```hcl
+interface {
+  home  = "dashboard:service-overview"
+  theme = { primary = "#14a37f", dark = { primary = "#2fc79d" } }
+
+  section "On call" {
+    items = ["dashboard:service-overview", "logs", "traces"]
+  }
+}
+```
+
+- **Items** are pages (`dashboards`, `metrics`, `logs`, `traces`, `tasks`, `data`) or one dashboard, `dashboard:<id>`, by the name in its `dashboard "<id>"` block. Pages no section lists are hidden from the sidebar; links to them still work. Settings is always at the bottom. Without `section` blocks, the sidebar stays as built in.
+- **Theme** colors have the names in `nsh.json`'s `theme` (`primary`, `background`, `sidebar`, `chart-1`, …). They apply to both appearances, and `light = { … }` or `dark = { … }` sets one. `radius` is a length such as `"4px"`.
+- **On desktop** it is `interface.hcl` in the app's data folder. Settings shows the path. GrepDash follows the file, so a change made by an editor or an AI assistant shows within a second or two. On phones and the web it is kept in the app's storage.
+- **With errors**, the last good interface stays, and the problems are listed by line.
+- **To go back**, use **Reset to built-in**, or Ctrl/Cmd+Alt+Shift+D from anywhere. The old file is kept as `interface.previous.hcl`, and Settings can bring it back.
 
 ## Run
 
@@ -227,6 +248,7 @@ src/state/               connections, preferences, query tabs and history, cross
 src/ui/                  icons (canvas-drawn), kit (buttons, fields, badges, …), result table, time range
 src/shell/               sidebar, top bar, toasts
 src/pages/               one file per page (query/ has the editor and schema explorer, tasks/ the task templates)
+src/lib/interface.ts     the interface file: what it may say, problems by line
 src/lib/workflow.ts      task drafts and module definitions: defaults, needed fields, validation, SQL / pipeline output
 scripts/datagen.ts       demo telemetry writer (bun)
 mcp/                     MCP server (bun): server.ts, tools.ts, guard.ts (read-only gate, masking), tests in *.spec.ts

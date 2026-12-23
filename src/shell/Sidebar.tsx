@@ -1,33 +1,17 @@
 import { Text, View, windowSize } from "nsh";
-import { page, prefs, setPrefs, type Page } from "../state/app";
+import type { Ref } from "../lib/interface";
+import { prefs, setPrefs, type Page } from "../state/app";
+import { activeRef, dashboardTitle, navSections, openRef } from "../state/interface";
 import { Icon, Logo, type IconName } from "../ui/icons";
 import { WithHint } from "../ui/kit";
 import { PopMenu } from "../ui/PopMenu";
 
 interface NavItem {
-  id: Page;
+  ref: Ref;
+  testID: string;
   label: string;
   icon: IconName;
 }
-
-const SECTIONS: { title: string; items: NavItem[] }[] = [
-  {
-    title: "Observe",
-    items: [
-      { id: "dashboards", label: "Dashboards", icon: "chart" },
-      { id: "metrics", label: "Metrics", icon: "metrics" },
-      { id: "logs", label: "Logs", icon: "logs" },
-      { id: "traces", label: "Traces", icon: "traces" },
-    ],
-  },
-  {
-    title: "Data tools",
-    items: [
-      { id: "tasks", label: "Start a task", icon: "play" },
-      { id: "data", label: "Data", icon: "database" },
-    ],
-  },
-];
 
 export const PAGE_TITLES: Record<Page, string> = {
   dashboards: "Dashboards",
@@ -39,19 +23,22 @@ export const PAGE_TITLES: Record<Page, string> = {
   settings: "Settings",
 };
 
-function navigate(id: Page) {
-  page.set(id);
-}
+const PAGE_ICONS: Record<Page, IconName> = { dashboards: "chart", metrics: "metrics", logs: "logs", traces: "traces", tasks: "play", data: "database", settings: "settings" };
+
+/** What the sidebar and the title call a page or a dashboard. */
+export const refLabel = (ref: Ref) => dashboardTitle(ref) ?? PAGE_TITLES[ref as Page] ?? ref;
+
+const navItem = (ref: Ref): NavItem => ({ ref, testID: `nav-${ref.replace(":", "-")}`, label: refLabel(ref), icon: PAGE_ICONS[ref as Page] ?? "panel" });
 
 function Item(props: { item: NavItem; collapsed: boolean }) {
-  const active = () => page() === props.item.id;
+  const active = () => activeRef() === props.item.ref;
   const row = (
     <View
       role="tab"
-      testID={`nav-${props.item.id}`}
+      testID={props.item.testID}
       accessibilityLabel={props.item.label}
       accessibilityState={{ selected: active() }}
-      onPress={() => navigate(props.item.id)}
+      onPress={() => openRef(props.item.ref)}
       class={`flex-row items-center rounded-md ${active() ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60"}`}
       style={{ gap: 10, height: 34, paddingHorizontal: props.collapsed ? 0 : 10, justifyContent: props.collapsed ? "center" : "flex-start", pointerEvents: "box-only" }}
     >
@@ -79,7 +66,7 @@ export function Sidebar() {
           </Text>
         )}
       </View>
-      <Each of={SECTIONS}>
+      <Each of={navSections()}>
         {(s) => (
           <View style={{ gap: 2, marginBottom: 10 }}>
             {collapsed() ? (
@@ -89,12 +76,12 @@ export function Sidebar() {
                 {s().title}
               </Text>
             )}
-            <Each of={s().items}>{(it) => <Item item={it()} collapsed={collapsed()} />}</Each>
+            <Each of={s().items}>{(ref) => <Item item={navItem(ref())} collapsed={collapsed()} />}</Each>
           </View>
         )}
       </Each>
       <View style={{ flex: 1 }} />
-      <Item item={{ id: "settings", label: "Settings", icon: "settings" }} collapsed={collapsed()} />
+      <Item item={navItem("settings")} collapsed={collapsed()} />
       {forcedCollapsed() ? null : <View
         role="button"
         testID="sidebar-toggle"
@@ -110,8 +97,10 @@ export function Sidebar() {
 }
 
 export function MobileNav() {
-  const tools = [...SECTIONS[1].items, { id: "settings" as const, label: "Settings" }];
-  const toolsActive = () => tools.some((item) => item.id === page());
+  // The first section's items are the tabs, as many as fit; the rest and Settings are in the menu.
+  const tabs = () => (navSections()[0]?.items ?? []).slice(0, 4).map(navItem);
+  const tools = () => [...navSections().flatMap((s) => s.items).slice(tabs().length), "settings"].map(navItem);
+  const toolsActive = () => tools().some((item) => item.ref === activeRef());
   const mobileItem = (label: string, icon: IconName, active: boolean) => (
     <View class={`items-center justify-center rounded-md ${active ? "bg-accent" : ""}`} style={{ height: 44, gap: 2 }}>
       <Icon name={icon} size={18} color={active ? "primary" : "muted-foreground"} />
@@ -120,15 +109,15 @@ export function MobileNav() {
   );
   return (
     <View class="flex-row border-t border-border bg-sidebar" style={{ padding: 4, gap: 2 }} testID="mobile-nav">
-      <Each of={SECTIONS[0].items}>
+      <Each of={tabs()}>
         {(item) => (
-          <View role="tab" testID={`nav-${item().id}`} accessibilityLabel={item().label} accessibilityState={{ selected: page() === item().id }} style={{ flex: 1, minWidth: 0, pointerEvents: "box-only" }} onPress={() => navigate(item().id)}>
-            {mobileItem(item().label, item().icon, page() === item().id)}
+          <View role="tab" testID={item().testID} accessibilityLabel={item().label} accessibilityState={{ selected: activeRef() === item().ref }} style={{ flex: 1, minWidth: 0, pointerEvents: "box-only" }} onPress={() => openRef(item().ref)}>
+            {mobileItem(item().label, item().icon, activeRef() === item().ref)}
           </View>
         )}
       </Each>
       <View style={{ flex: 1, minWidth: 0 }}>
-        <PopMenu testID="mobile-tools" accessibilityLabel="Data tools" placement="top" align="end" items={tools.map((item) => ({ id: item.id, label: item.label, checked: page() === item.id }))} onSelect={({ id }) => navigate(id as Page)}>
+        <PopMenu testID="mobile-tools" accessibilityLabel="Data tools" placement="top" align="end" items={tools().map((item) => ({ id: item.ref, label: item.label, checked: activeRef() === item.ref }))} onSelect={({ id }) => openRef(id)}>
           {mobileItem("Tools", "more", toolsActive())}
         </PopMenu>
       </View>
