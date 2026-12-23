@@ -1,3 +1,5 @@
 .nsh/
 target/
 .claude/
+greptime
+greptimedb_data/
