@@ -101,6 +101,24 @@ const SQL_ROUTES: [RegExp, (q: string) => unknown][] = [
         ],
       ),
   ],
+  [/^SELECT count\(\*\) AS spans FROM "opentelemetry_traces"/i, () => records([["spans", "Int64"]], [[172_141]])],
+  [/^SELECT count\(DISTINCT trace_id\) AS traces/i, () => records([["traces", "Int64"], ["first_span", "TimestampNanosecond"], ["last_span", "TimestampNanosecond"]], [[28_045, `${now - 100_000}000000`, `${now}000000`]])],
+  [
+    /^WITH spans AS .* GROUP BY dst ORDER BY/i,
+    () =>
+      records(
+        [["dst", S], ["calls", "Int64"], ["errors", "Int64"], ["p50", "Float64"], ["p95", "Float64"], ["inferred", "Int64"], ["entries", "Int64"]],
+        [["frontend", 300, 10, 20, 80, 0, 300], ["checkout", 200, 10, 15, 60, 0, 0], ["valkey-cart", 100, 0, 0.2, 0.5, 100, 0]],
+      ),
+  ],
+  [
+    /^WITH spans AS .* GROUP BY src, dst ORDER BY/i,
+    () =>
+      records(
+        [["src", S], ["dst", S], ["calls", "Int64"], ["errors", "Int64"], ["p50", "Float64"], ["p95", "Float64"], ["inferred", "Int64"]],
+        [["frontend", "checkout", 200, 10, 15, 60, 0], ["checkout", "valkey-cart", 100, 0, 0.2, 0.5, 100]],
+      ),
+  ],
   [/^SELECT count\(\*\) AS lines\nFROM "app_logs"/i, () => records([["lines", "Int64"]], [[4]])],
   [
     /^DESC TABLE "opentelemetry_traces"/i,
@@ -475,6 +493,24 @@ test("finds traces and opens the slowest failure", async () => {
   expect(app.texts()).toContain("frontend · GET /checkout");
   expect(app.texts()).toContain("2 errors");
   await app.waitFor("id:span-details");
+});
+
+test("maps every call of the time range, and says which nodes have no spans", async () => {
+  const seen: Seen = { sql: [], requests: [] };
+  const app = await open("./App.tsx", { network: greptime(seen), ...size });
+  await app.press("id:nav-traces");
+  await app.waitFor("id:waterfall");
+  await app.press("id:trace-map");
+  await app.waitFor("id:service-map");
+  expect(app.texts()).toContain("Service map · 28,045 traces");
+  expect(app.texts()).toContain("No spans of their own, named from the calls to them: valkey-cart");
+  expect(app.shows("id:map-shortened")).toBe(false);
+  await app.waitFor("label:Service map: 3 services, 2 calls between them, from 28045 traces");
+  // Another time range redraws the open map.
+  await app.press("id:time-range");
+  await app.wait(300);
+  await app.press("text:Last 3 hours");
+  await app.waitUntil(() => seen.sql.some((q) => q.startsWith("WITH spans AS") && q.includes("INTERVAL '10800 seconds'")));
 });
 
 test("browses a table's columns and DDL, then queries it", async () => {
