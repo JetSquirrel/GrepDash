@@ -393,11 +393,11 @@ export function TracesPage() {
                 testID="trace-list"
                 accessibilityLabel="Traces"
                 columns={[
-                  { key: "root", title: "Root span", width: 230, grow: 1 },
-                  { key: "duration", title: "Duration", width: 84, align: "end" },
-                  { key: "spans", title: "Spans", width: 58, align: "end" },
-                  { key: "errors", title: "Errors", width: 58, align: "end" },
-                  { key: "start", title: "Started", width: 80 },
+                  { key: "root", title: "Root span", width: 140, grow: 1 },
+                  { key: "duration", title: "Duration", width: 74, align: "end" },
+                  { key: "spans", title: "Spans", width: 52, align: "end" },
+                  { key: "errors", title: "Errors", width: 56, align: "end" },
+                  { key: "start", title: "Started", width: 78 },
                 ]}
                 data={rows()}
                 rowClasses={results().map((r) => (r.errors ? "text-destructive" : ""))}
@@ -408,7 +408,7 @@ export function TracesPage() {
                   const r = results()[e.row];
                   if (r) { showDetail.set(true); void open(r.traceId); }
                 }}
-                classes={{ header: "bg-muted" }}
+                classes={{ header: "bg-muted", headerCell: "px-2", cell: "px-2" }}
                 style={{ flex: 1 }}
               />
             )}

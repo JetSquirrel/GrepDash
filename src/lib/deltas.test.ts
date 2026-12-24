@@ -35,3 +35,11 @@ test("the sample's SQL, the columns compared, quantiles and filters", () => {
   expect(deltaCondition("code", "500", true, true)).toBe(`("code" <> 500 OR "code" IS NULL)`);
   expect(deltaCondition("code", null, false, true)).toBe(`"code" IS NULL`);
 });
+
+test("an attribute with a value of its own on most spans is a measurement, and is left out", () => {
+  const rows = Array.from({ length: 200 }, (_x, i) => [i % 2 ? "a" : "b", i < 100 ? i * 7 : null, i < 20]);
+  const d = eventDeltas(["kind", "content_length", "slow"], rows, (r) => r[2] === true, ["kind", "content_length"]);
+  expect(d.attributes.map((a) => a.name)).toEqual([]);
+  const split = eventDeltas(["kind", "content_length", "slow"], rows.map((r, i) => [i < 20 ? "a" : "b", r[1], r[2]]), (r) => r[2] === true, ["kind", "content_length"]);
+  expect(split.attributes.map((a) => a.name)).toEqual(["kind"]);
+});

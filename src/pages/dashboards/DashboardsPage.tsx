@@ -7,7 +7,7 @@ import { ALL, BUILDER_TEMPLATE, dashboardToHcl, PANEL_TEMPLATES, PANEL_TYPES, pa
 import { draggedSize, dropAt, movedRows, movePanel, place, rectsOf, removePanel, resizedRows, resizePanel, stepDrop, type Drop, type Place, type Rect } from "../../lib/layoutEdit";
 import { importGrafana } from "../../lib/grafana";
 import { PRESETS } from "../../lib/presets";
-import { errorMessage, promLabelValues, sqlRows } from "../../lib/greptime";
+import { describe, errorMessage, promLabelValues, sqlRows } from "../../lib/greptime";
 import { formatAgo } from "../../lib/results";
 import { toast } from "../../state/app";
 import { connection, dbVersion } from "../../state/connection";
@@ -425,7 +425,11 @@ function ListView() {
         <PopMenu testID="dash-preset" accessibilityLabel="Add a ready-made dashboard" align="end" items={PRESETS.map((p) => ({ id: p.id, label: p.label }))}
           onSelect={(e) => {
             const preset = PRESETS.find((p) => p.id === e.id);
-            if (preset) mode.set({ kind: "view", key: saveDashboard(null, preset.hcl) });
+            if (!preset) return;
+            // The panels read the attribute columns this database's table has; when it cannot be read, the usual ones.
+            void describe(connection(), connection().database, preset.table)
+              .then((cols) => cols.map((c) => c.name), () => undefined)
+              .then((columns) => mode.set({ kind: "view", key: saveDashboard(null, preset.hcl(columns?.length ? columns : undefined)) }));
           }}>
           <View class="flex-row items-center rounded-md bg-secondary px-3 hover:bg-accent" style={{ height: 32, gap: 6 }}>
             <Icon name="panel" size={16} color="secondary-foreground" />

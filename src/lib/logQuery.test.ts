@@ -85,6 +85,10 @@ test("the page's SQL: the range, the search, the filter; a line's surroundings; 
   expect(logsSql({ table: "app_logs", m, seconds: 60, search: "timeout level:error", where: "latency_ms > 5", columns, limit: 10 })).toBe(
     `SELECT * FROM "app_logs" WHERE "ts" >= now() - INTERVAL '60 seconds' AND "message" ILIKE '%timeout%' AND "level" = 'error' AND (latency_ms > 5) ORDER BY "ts" DESC LIMIT 10`,
   );
+  // A session recording's lines are left out of a table that can hold them, until they are asked for.
+  const otel = [...columns, { ...columns[0], name: "scope_name" }];
+  expect(logsWhere({ m, seconds: 60, search: "", where: "", columns: otel })).toBe(`"ts" >= now() - INTERVAL '60 seconds' AND ("scope_name" IS NULL OR "scope_name" <> 'rum.rr-web')`);
+  expect(logsWhere({ m, seconds: 60, search: "scope_name:rum.rr-web", where: "", columns: otel })).toBe(`"ts" >= now() - INTERVAL '60 seconds' AND "scope_name" = 'rum.rr-web'`);
   expect(logsWhere({ m, seconds: 0, search: "", where: "", between: [1000, 61000] })).toBe(`"ts" >= to_timestamp_millis(1000) AND "ts" <= to_timestamp_millis(61000)`);
   expect(facetColumns(columns, m)).toEqual(["level", "service", "host", "span_attributes.http.route"]);
   expect(facetSql("app_logs", "level", `"ts" > 1`)).toBe(`SELECT "level" AS v, count(*) AS n FROM "app_logs" WHERE "ts" > 1 GROUP BY v ORDER BY n DESC LIMIT 8`);

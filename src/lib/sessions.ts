@@ -13,7 +13,9 @@ import { escapeLiteral, quoteIdent, type ColumnInfo } from "./greptime";
 import { jsonRead } from "./logQuery";
 import { TRACES_TABLE } from "./traces";
 
-const SESSION_COLUMNS = ["span_attributes.session.id", "resource_attributes.session.id", "span_attributes.rum.sessionId", "resource_attributes.rum.sessionId", "span_attributes.session_id"];
+// A browser SDK's own session id first: `session.id` is also what a server puts on its spans for its own
+// sessions (the OpenTelemetry demo's load generator does), and those are not what a person did in a browser.
+const SESSION_COLUMNS = ["resource_attributes.rum.sessionId", "span_attributes.rum.sessionId", "span_attributes.session.id", "resource_attributes.session.id", "span_attributes.session_id"];
 const USER_COLUMNS = [
   "span_attributes.enduser.id",
   "span_attributes.user.id",
@@ -79,6 +81,49 @@ export function eventKind(s: Pick<Span, "name" | "status" | "kind" | "attributes
   const a = s.attributes ?? {};
   if (s.kind === "client" || "http.method" in a || "http.request.method" in a || "http.url" in a || /^(http|fetch|xhr|get|post|put|delete|patch) /.test(name)) return "request";
   return "other";
+}
+
+const pathOf = (url: string) => {
+  const m = /^[a-z][a-z0-9+.-]*:\/\/[^/]*(\/.*)?$/i.exec(url);
+  return m ? m[1] || "/" : url;
+};
+
+/** The end of an XPath, which names the element: `//*[@id="city"]` or `…/a/button`. */
+const shortXpath = (x: string) => {
+  const id = /@id=["']([^"']+)["']\]$/.exec(x);
+  if (id) return `#${id[1]}`;
+  return x.split("/").filter(Boolean).slice(-2).join("/");
+};
+
+/** What an event was about, beside its name: the element acted on, the page, the URL requested. */
+export function eventDetail(s: Pick<Span, "attributes">, kind: EventKind): string {
+  const a = (s.attributes ?? {}) as Record<string, unknown>;
+  const str = (k: string) => (a[k] == null ? "" : String(a[k]));
+  if (kind === "click") {
+    const el = str("target_element").toLowerCase();
+    const x = str("target_xpath");
+    return [el, x ? shortXpath(x) : ""].filter(Boolean).join(" ") || pathOf(str("location.href"));
+  }
+  if (kind === "navigation") return pathOf(str("location.href") || str("url.full") || str("http.url"));
+  if (kind === "request" || kind === "error") {
+    const url = str("http.url") || str("url.full") || str("http.target") || str("url.path") || str("http.route");
+    return [str("http.status_code") || str("http.response.status_code"), url ? pathOf(url) : ""].filter(Boolean).join(" ");
+  }
+  return "";
+}
+
+/**
+ * Events with the repeats of one moment folded into the first: a browser SDK reports one click once for each
+ * listener on the page, so a press shows as several spans of the same name, element and millisecond.
+ */
+export function foldRepeats<E extends { span: Pick<Span, "name" | "start">; kind: EventKind; detail: string }>(events: E[], withinMs = 50): (E & { times: number })[] {
+  const out: (E & { times: number })[] = [];
+  for (const e of events) {
+    const last = out[out.length - 1];
+    if (last && last.kind === e.kind && last.span.name === e.span.name && last.detail === e.detail && e.span.start - last.span.start <= withinMs) last.times++;
+    else out.push({ ...e, times: 1 });
+  }
+  return out;
 }
 
 /** The events worth a glance: what the person did and what went wrong. */
