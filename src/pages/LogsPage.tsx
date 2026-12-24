@@ -124,6 +124,9 @@ interface LogsQuery {
 }
 
 /** The condition that picks the lines: the range, the search and the SQL filter. */
+const RECORDING_SCOPE_COLUMN = "scope_name";
+const RECORDING_SCOPE = "rum.rr-web";
+
 export function logsWhere(o: LogsQuery): string {
   const time = quoteIdent(o.m.time);
   const cond = o.between
@@ -133,6 +136,11 @@ export function logsWhere(o: LogsQuery): string {
   const found = compileSearch(o.search, { columns: o.columns ?? [], message: o.m.message });
   if (found) cond.push(found);
   if (o.where.trim()) cond.push(`(${o.where.trim()})`);
+  // A browser SDK's session recording arrives as log lines, thousands of them, each a piece of rrweb JSON.
+  // They are the Sessions page's to play: here they are left out unless the search or filter asks for them.
+  if (o.columns?.some((c) => c.name === RECORDING_SCOPE_COLUMN) && !`${o.search} ${o.where}`.includes(RECORDING_SCOPE)) {
+    cond.push(`(${quoteIdent(RECORDING_SCOPE_COLUMN)} IS NULL OR ${quoteIdent(RECORDING_SCOPE_COLUMN)} <> '${RECORDING_SCOPE}')`);
+  }
   return cond.join(" AND ");
 }
 
@@ -462,7 +470,7 @@ export function LogsPage() {
                         style={{ flex: 1, minWidth: 0, gap: 6, height: 24, pointerEvents: "box-only" }}
                       >
                         <Text class={`font-mono text-xs ${v().value == null ? "text-muted-foreground" : state() === "in" ? "font-medium text-accent-foreground" : "text-foreground"}`} style={{ flex: 1, numberOfLines: 1 }}>
-                          {v().value ?? "(empty)"}
+                          {v().value || "(empty)"}
                         </Text>
                         <Text class="text-xs text-muted-foreground">{v().count.toLocaleString()}</Text>
                       </View>
@@ -626,7 +634,7 @@ export function LogsPage() {
                   view() === "patterns" ? (
                     patternList()
                   ) : (
-                    <View style={{ flex: 1, padding: compactWorkspace() ? 6 : 12 }}><LogView testID="logs" data={store} onSelect={(e) => selected.set(e)} onTraceClick={(id) => hasTraces() && openTrace(id)} style={{ flex: 1 }} /></View>
+                    <View style={{ flex: 1, padding: compactWorkspace() ? 6 : 12 }}><LogView testID="logs" data={store} toolbar={false} onSelect={(e) => selected.set(e)} onTraceClick={(id) => hasTraces() && openTrace(id)} style={{ flex: 1 }} /></View>
                   )
                 }
                 sideVisible={!!selected()} sideAfter />

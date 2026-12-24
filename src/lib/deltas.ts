@@ -28,10 +28,12 @@ export interface Deltas {
 }
 
 const VALUES_SHOWN = 5;
+/** An attribute with more values than this is a measurement or an id (a response's length, a URL with its query): no value of it describes a group of spans. */
+const MAX_VALUES = 50;
 
 /**
  * Compares the rows `isSelected` picks with the others, over the columns named. An attribute that never
- * differs by a hundredth of the spans is left out.
+ * differs by a hundredth of the spans is left out, and so is one with more than fifty values.
  */
 export function eventDeltas(columns: string[], rows: unknown[][], isSelected: (row: unknown[]) => boolean, attributes: string[]): Deltas {
   const picked = rows.map(isSelected);
@@ -50,6 +52,7 @@ export function eventDeltas(columns: string[], rows: unknown[][], isSelected: (r
       if (!c) counts.set(key, (c = [0, 0]));
       c[picked[r] ? 0 : 1]++;
     });
+    if (counts.size > MAX_VALUES) continue;
     const values = [...counts].map(([value, [s, b]]): DeltaValue => ({ value, selected: s / selected, background: b / background }));
     const diff = (v: DeltaValue) => Math.abs(v.selected - v.background);
     values.sort((a, b) => diff(b) - diff(a) || b.selected - a.selected);

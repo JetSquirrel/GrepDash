@@ -3,7 +3,7 @@ import type { Span } from "nsh-o11y";
 import { describe, errorMessage, sql, sqlRows, tables, timestampScale, toMillis, type Records } from "../lib/greptime";
 import { latest } from "../lib/latest";
 import { formatAgo, formatDateTime, formatDuration } from "../lib/results";
-import { eventKind, highlighted, holdsRecordings, playable, RECORDING_TABLE, recordingSql, replayHtml, rrwebEvents, sessionEventsSql, sessionSource, sessionsSql, type EventKind, type SessionSource, type SessionSummary } from "../lib/sessions";
+import { eventDetail, eventKind, foldRepeats, highlighted, holdsRecordings, playable, RECORDING_TABLE, recordingSql, replayHtml, rrwebEvents, sessionEventsSql, sessionSource, sessionsSql, type EventKind, type SessionSource, type SessionSummary } from "../lib/sessions";
 import { spansFromRecords, TRACES_TABLE } from "../lib/traces";
 import { openInQuery, openTrace } from "../state/app";
 import { connection, dbVersion } from "../state/connection";
@@ -24,6 +24,10 @@ interface SessionEvent {
   span: Span;
   traceId: string;
   kind: EventKind;
+  /** The element, page or URL it was about. */
+  detail: string;
+  /** How many spans of the same moment it stands for. */
+  times: number;
 }
 
 // Kept across page changes.
@@ -123,7 +127,10 @@ export function SessionsPage() {
       const out = r.outputs.find((o): o is Records => o.kind === "records");
       const ti = out?.columns.findIndex((c) => c.name === "trace_id") ?? -1;
       const spans = out ? spansFromRecords(out) : [];
-      events.set(spans.map((span, i) => ({ span, traceId: String(out!.rows[i][ti] ?? ""), kind: eventKind(span) })));
+      events.set(spans.map((span, i) => {
+        const kind = eventKind(span);
+        return { span, traceId: String(out!.rows[i][ti] ?? ""), kind, detail: eventDetail(span, kind), times: 1 };
+      }));
     } catch (e) {
       if (current()) error.set(errorMessage(e));
     } finally {
@@ -154,7 +161,7 @@ export function SessionsPage() {
   });
 
   const session = () => sessions().find((s) => s.id === openId()) ?? null;
-  const shown = computed(() => (show() === "all" ? events() : events().filter((e) => highlighted(e.kind))));
+  const shown = computed(() => (show() === "all" ? events() : foldRepeats(events().filter((e) => highlighted(e.kind)))));
   const startOf = () => events()[0]?.span.start ?? session()?.start ?? 0;
 
   const listPane = () => (
@@ -213,8 +220,11 @@ export function SessionsPage() {
       <View style={{ width: 62 }}>
         <Badge label={KIND[e().kind].label} tone={KIND[e().kind].tone} />
       </View>
-      <Text class={`font-mono text-xs ${e().kind === "error" ? "text-destructive" : "text-foreground"}`} style={{ flex: 1, numberOfLines: 1 }}>
-        {e().span.name}
+      <Text class={`font-mono text-xs ${e().kind === "error" ? "text-destructive" : "text-foreground"}`} style={{ numberOfLines: 1, flexShrink: 0 }}>
+        {e().times > 1 ? `${e().span.name} ×${e().times}` : e().span.name}
+      </Text>
+      <Text class="font-mono text-xs text-muted-foreground" style={{ flex: 1, numberOfLines: 1 }} testID="session-event-detail">
+        {e().detail}
       </Text>
       <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1, maxWidth: 140 }}>
         {e().span.service}
