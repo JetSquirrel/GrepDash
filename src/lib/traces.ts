@@ -179,22 +179,3 @@ export async function getTrace(c: Connection, traceId: string, table = TRACES_TA
   const out = r.outputs.find((o): o is Records => o.kind === "records");
   return out ? spansFromRecords(out) : [];
 }
-
-/** The newest traces' spans, for the service map. */
-export async function recentSpans(c: Connection, sinceSeconds: number, limit = 20_000, table = TRACES_TABLE): Promise<Span[][]> {
-  const r = await sql(
-    c,
-    `SELECT trace_id, span_id, parent_span_id, span_name, service_name, "timestamp", duration_nano, span_status_code, span_kind FROM ${quoteIdent(table)} ` +
-      `WHERE "timestamp" >= now() - INTERVAL '${Math.round(sinceSeconds)} seconds' ORDER BY "timestamp" DESC LIMIT ${limit}`,
-  );
-  const out = r.outputs.find((o): o is Records => o.kind === "records");
-  if (!out) return [];
-  const tid = out.columns.findIndex((c) => c.name === "trace_id");
-  const groups = new Map<string, unknown[][]>();
-  for (const row of out.rows) {
-    const id = String(row[tid]);
-    if (!groups.has(id)) groups.set(id, []);
-    groups.get(id)!.push(row);
-  }
-  return [...groups.values()].map((rows) => spansFromRecords({ ...out, rows }));
-}

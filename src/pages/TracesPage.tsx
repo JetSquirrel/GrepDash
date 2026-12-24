@@ -4,8 +4,9 @@ import { ServiceMap, TraceModel, TraceWaterfall, type Span } from "nsh-o11y";
 import { deltaColumns, deltaCondition, deltaSampleSql, eventDeltas, quantile, type DeltaAttribute, type Deltas, type DeltaValue } from "../lib/deltas";
 import { describe, errorMessage, isNumericType, sql, tables, type Records } from "../lib/greptime";
 import { latest } from "../lib/latest";
-import { formatAgo, formatDateTime, formatDuration } from "../lib/results";
-import { getTrace, recentSpans, searchTraces, traceOperations, traceSearchSql, traceServices, TRACES_TABLE, type TraceSummary } from "../lib/traces";
+import { formatAgo, formatDateTime, formatDuration, formatNumber } from "../lib/results";
+import { MAP_SPANS, serviceMap, type ServiceMapData } from "../lib/serviceMap";
+import { getTrace, searchTraces, traceOperations, traceSearchSql, traceServices, TRACES_TABLE, type TraceSummary } from "../lib/traces";
 import { openInQuery, openLogs, takeIntent, toast } from "../state/app";
 import { connection, dbVersion } from "../state/connection";
 import { Icon } from "../ui/icons";
@@ -39,7 +40,21 @@ export function TracesPage() {
   const deltaWhat = signal("");
   const deltaLoading = signal(false);
   let numericColumns = new Set<string>();
-  const mapTraces = signal<Span[][]>([]);
+  const map = signal<ServiceMapData | null>(null);
+  const mapLoading = signal(false);
+  const mapFailed = signal(false);
+  let mapAbort: AbortController | null = null;
+  /** Stops the queries of a map that is no longer wanted: they are heavy joins. */
+  const stopMap = () => {
+    mapAbort?.abort();
+    mapAbort = null;
+  };
+  const leaveMap = () => {
+    beginMap();
+    stopMap();
+    mapLoading.set(false);
+    mode.set("waterfall");
+  };
   const searched = signal(false);
   const showDetail = signal(false);
   const showFilters = signal(false);
@@ -91,7 +106,7 @@ export function TracesPage() {
       let worst: Span | null = null;
       for (const x of s) if (x.status === "error" && (!worst || m.depth(x) > m.depth(worst))) worst = x;
       span.set(worst);
-      mode.set("waterfall");
+      leaveMap();
     } catch (e) {
       if (current()) error.set(errorMessage(e));
     } finally {
@@ -101,13 +116,24 @@ export function TracesPage() {
 
   const showMap = async () => {
     const current = beginMap();
+    stopMap();
+    const abort = (mapAbort = new AbortController());
     showDetail.set(true);
     mode.set("map");
+    map.set(null);
+    mapFailed.set(false);
+    error.set(null);
+    mapLoading.set(true);
     try {
-      const found = await recentSpans(connection(), rangeSeconds(range()), 20_000);
-      if (current()) mapTraces.set(found);
+      const found = await serviceMap(connection(), rangeSeconds(range()), TRACES_TABLE, MAP_SPANS, abort.signal);
+      if (current()) map.set(found);
     } catch (e) {
-      if (current()) error.set(errorMessage(e));
+      if (current()) {
+        mapFailed.set(true);
+        error.set(errorMessage(e));
+      }
+    } finally {
+      if (current()) mapLoading.set(false);
     }
   };
 
@@ -121,6 +147,7 @@ export function TracesPage() {
   const showDeltas = async () => {
     const current = beginDeltas();
     showDetail.set(true);
+    leaveMap();
     mode.set("deltas");
     deltaLoading.set(true);
     error.set(null);
@@ -262,6 +289,7 @@ export function TracesPage() {
             void open(id);
           }
           void search();
+          if (mode() === "map") void showMap();
         })
         .catch((e) => current() && error.set(errorMessage(e)));
     });
@@ -352,7 +380,7 @@ export function TracesPage() {
         {!compactWorkspace() || showFilters() ? <TextField value={minMs()} onChange={(v) => minMs.set(v)} placeholder="min ms" width={90} numeric testID="trace-min" onSubmit={() => void search()} /> : null}
         <Segmented value={status()} options={[{ value: "all", label: "All" }, { value: "error", label: "Errors" }]} onChange={(v) => status.set(v)} testID="trace-status" />
         <View style={{ flex: 1 }} />
-        <TimeRangePicker value={range()} onChange={(id) => range.set(id)} />
+        <TimeRangePicker value={range()} onChange={(id) => { range.set(id); if (mode() === "map") void showMap(); }} />
         <Button label="Search" icon="search" variant="primary" busy={searching()} onPress={() => void search()} testID="trace-search" />
         {compactWorkspace() ? <Button icon="filter" variant="outline" active={showFilters()} hint="Trace filters" onPress={() => showFilters.update((open) => !open)} testID="trace-filters" /> : null}
       </View>
@@ -419,14 +447,37 @@ export function TracesPage() {
               <View style={{ flex: 1, padding: 12, gap: 8 }}>
                 <View class="flex-row items-center" style={{ gap: 8 }}>
                   <Text class="text-sm font-medium text-foreground" style={{ flex: 1 }}>
-                    {`Service map · ${mapTraces().length} traces`}
+                    {map() ? `Service map · ${formatNumber(map()!.graph.traces)} traces` : "Service map"}
                   </Text>
-                  <Button label="Back to trace" size="sm" variant="ghost" onPress={() => mode.set("waterfall")} />
+                  <Button label="Back to trace" size="sm" variant="ghost" onPress={leaveMap} />
                 </View>
-                {mapTraces().length ? (
-                  <ServiceMap testID="service-map" traces={mapTraces()} selected={service()} onSelectedChange={(c) => service.set(c.selected)} style={{ flex: 1 }} />
-                ) : (
+                {map()?.shortenedTo ? (
+                  <Text class="text-xs text-muted-foreground" testID="map-shortened">
+                    {`Only the newest ${formatDuration(map()!.shortenedTo! * 1000)}: the time range has more than ${formatNumber(MAP_SPANS)} spans.`}
+                  </Text>
+                ) : null}
+                {map()?.inferred.length ? (
+                  <Text class="text-xs text-muted-foreground" testID="map-inferred">
+                    {`No spans of their own, named from the calls to them: ${map()!.inferred.join(", ")}`}
+                  </Text>
+                ) : null}
+                {map()?.graph.nodes.length ? (
+                  <ServiceMap
+                    testID="service-map"
+                    traces={map()!.graph}
+                    selected={service()}
+                    onSelectedChange={(c) => {
+                      // Filtering the search by a database or cache would find nothing: no span is its own.
+                      if (!c.selected || !map()?.inferred.includes(c.selected)) service.set(c.selected);
+                    }}
+                    style={{ flex: 1 }}
+                  />
+                ) : mapLoading() ? (
                   <Loading label="Building the map…" />
+                ) : mapFailed() ? (
+                  <EmptyState icon="map" title="The map could not be built" hint="The error is above. A shorter time range reads fewer spans." />
+                ) : (
+                  <EmptyState icon="map" title="No calls to map" hint="Widen the time range." />
                 )}
               </View>
             ) : mode() === "deltas" ? (
